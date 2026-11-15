@@ -40,7 +40,10 @@ export function rootsOf(call: CallExpr, ctx: EvalContext, evaluate: Evaluate): V
   // A polynomial given by the name of its function (q(x) with q(x) := x^2 − 3·x + 2) is its formula: written out.
   const expressions = polynomialCoefficients(call.args[0]!, variable.name, MAX_DEGREE) ?? polynomialCoefficients(inlineCalls(call.args[0]!, ctx), variable.name, MAX_DEGREE);
   if (!expressions) return fail('E-ROOTS-POLYNOMIAL', call.args[0]!.span, { name: variable.name, max: MAX_DEGREE });
-  const coefficients = expressions.map((c) => (c ? asQuantity(evaluate(c, ctx), c.span) : undefined));
+  // The coefficients share their parts (a product of 20 brackets: up to 184 756 terms each, written out): each shared
+  // part is worked out once.
+  const memo = new Map<Expr, Value>();
+  const coefficients = expressions.map((c) => (c ? asQuantity(sharedValue(c, ctx, evaluate, memo), c.span) : undefined));
   const present = coefficients.flatMap((c, k) => (c && (c.si !== 0 || c.im) ? [k] : []));
   const n = present.at(-1);
   const m = present[0];
@@ -370,4 +373,31 @@ function polishExactly(p: Poly, z: Complex): Complex {
     if (step === 0) break;
   }
   return [x, z[1]];
+}
+
+// ---------------------------------------------------------------- shared parts
+
+const SLOTS = ['§left', '§right'] as const;
+
+/**
+ * The value of an expression whose parts are shared with others (the coefficients isolate.ts builds share their
+ * subexpressions): each composite part once, kept by its identity. A part of plain parts (a number, a unit, a name) is
+ * worked out as written, so whatever reads how it is written (a unit after a number, a bare zero) sees it so.
+ */
+function sharedValue(expr: Expr, ctx: EvalContext, evaluate: Evaluate, memo: Map<Expr, Value>): Value {
+  const known = memo.get(expr);
+  if (known) return known;
+  const composite = (e: Expr) => e.kind === 'binary' || e.kind === 'unary';
+  const children: Expr[] = expr.kind === 'binary' ? [expr.left, expr.right] : expr.kind === 'unary' ? [expr.operand] : [];
+  let value: Value;
+  if (!children.some(composite)) value = evaluate(expr, ctx);
+  else {
+    const values = children.map((child) => (composite(child) ? sharedValue(child, ctx, evaluate, memo) : undefined));
+    const slot = (child: Expr, i: number): Expr => (composite(child) ? { kind: 'variable', name: SLOTS[i]!, span: child.span } : child);
+    const inner: EvalContext = { ...ctx, lookup: (name, span) => (name === SLOTS[0] && values[0] ? values[0] : name === SLOTS[1] && values[1] ? values[1] : ctx.lookup(name, span)) };
+    const shallow: Expr = expr.kind === 'binary' ? { ...expr, left: slot(expr.left, 0), right: slot(expr.right, 1) } : expr.kind === 'unary' ? { ...expr, operand: slot(expr.operand, 0) } : expr;
+    value = evaluate(shallow, inner);
+  }
+  memo.set(expr, value);
+  return value;
 }

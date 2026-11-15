@@ -87,6 +87,9 @@ import { MenuBar, type Menu, type MenuItem } from './components/MenuBar.js';
 import { SheetView, type EditRange } from './components/SheetView.js';
 import { TablesView } from './components/TablesView.js';
 import { ToolbarFrame, toolbarName } from './components/Toolbars.js';
+import { CalcClient, type CalcDone } from './logic/calcClient.js';
+import { alignedEvaluation } from './logic/aligned.js';
+import CalcWorker from './calc.worker.ts?worker&inline';
 
 type Pane = 'details' | 'nav' | 'tables' | 'layers' | 'chat' | 'none';
 /** The side pane's tabs and their labels. */
@@ -126,6 +129,12 @@ const DEFAULT_SIZE_LIMIT_MB = 50;
 const SLOW_CALCULATION_MS = 100;
 /** How long after the last key or slider step such a sheet is calculated (ms). */
 const SETTLE_MS = 600;
+/** A sheet whose last calculation took this long is calculated in the worker (calc.worker.ts), ms. */
+const WORKER_FROM_MS = 250;
+/** How long a tab stays in the worker after a calculation that took that long, ms. */
+const SLOW_STAYS_MS = 30_000;
+/** What a tab shows before its first result comes from the worker. */
+const EMPTY_EVALUATION = new LayerSessions(defaultRegistry).evaluate('', [], []);
 const linesIn = (text: string) => text.split('\n').length;
 /** Layers open side by side at most. */
 const MAX_PANES = 2;
@@ -325,17 +334,60 @@ export function App() {
   const printCatalog = catalogFor(doc.manifest.language ?? language);
   /** Numbers of the ticks of a chart as the print writes them (4 digits, decimal comma of the language). */
   const chartNumber = useCallback((v: number) => formatNumber(v, printCatalog, { digits: 4 }).replace('-', '−'), [printCatalog]);
-  // Incremental calculation state of each open document.
-  // cost: how long its last calculation took (ms), lastSource: the sheet it was done for.
-  const engines = useRef(new Map<number, { sessions: LayerSessions; tables: ReturnType<typeof tableCache>; cost: number; lastSource?: string }>());
+  // The calculation of each open document runs in a worker (calc.worker.ts): the window answers while it calculates.
+  // Its results by tab as they come; cost: how long the last one took (ms), lastSource: the sheet it was done for.
+  const [calculated, setCalculated] = useState<ReadonlyMap<number, CalcDone>>(new Map());
+  const [calculating, setCalculating] = useState<ReadonlySet<number>>(new Set());
+  const calc = useRef<CalcClient | undefined>(undefined);
+  /** The newest result of each tab, calculated here or in the worker. */
+  const latest = useRef(new Map<number, CalcDone>());
+  /**
+   * Until when each tab stays in the worker (Date.now()): a sheet once slow is worked on around its slow lines for a
+   * while (each key of them, a line typed whole, the lines read from them) and should not freeze the window at the
+   * first key of each.
+   */
+  const slowFor = useRef(new Map<number, number>());
+  const noteCost = (id: number, cost: number) => {
+    if (cost >= WORKER_FROM_MS) slowFor.current.set(id, Date.now() + SLOW_STAYS_MS);
+  };
+  /** The client of the worker, made when first needed (again after the component was taken down and put back). */
+  const calcClient = () =>
+    (calc.current ??= new CalcClient(
+      typeof Worker === 'undefined' ? undefined : () => new CalcWorker(),
+      (done) => {
+        latest.current.set(done.tab, done);
+        noteCost(done.tab, done.cost);
+        setCalculated((all) => new Map(all).set(done.tab, done));
+      },
+      (tabs) => setCalculating(tabs),
+    ));
+  useEffect(
+    () => () => {
+      calc.current?.dispose();
+      calc.current = undefined;
+    },
+    [],
+  );
+  const engines = useRef(new Map<number, { tables: ReturnType<typeof tableCache>; cost: number; lastSource?: string }>());
   let engine = engines.current.get(tab.id);
   if (!engine) {
-    engine = { sessions: new LayerSessions(defaultRegistry), tables: tableCache(defaultRegistry), cost: 0 };
+    engine = { tables: tableCache(defaultRegistry), cost: 0 };
     engines.current.set(tab.id, engine);
   }
-  const { sessions, tables: buildTables } = engine;
+  const { tables: buildTables } = engine;
   useEffect(() => {
-    for (const id of engines.current.keys()) if (!docs.tabs.some((d) => d.id === id)) engines.current.delete(id);
+    for (const id of engines.current.keys()) {
+      if (docs.tabs.some((d) => d.id === id)) continue;
+      engines.current.delete(id);
+      latest.current.delete(id);
+      slowFor.current.delete(id);
+      calc.current?.close(id);
+      setCalculated((all) => {
+        const rest = new Map(all);
+        rest.delete(id);
+        return rest;
+      });
+    }
   }, [docs.tabs]);
 
   const { tables, diagnostics: tableDiagnostics } = useMemo(() => buildTables(doc), [buildTables, doc.tables]);
@@ -354,13 +406,33 @@ export function App() {
   const calcSource = waiting ? lastCalculated : doc.source;
   // Keys of the theory libraries linked: text may cite them ([PP:T3]); the rest it cites is warned about.
   const libraryKeys = useMemo(() => linkedLibraries(doc).map((link) => link.key).join(' '), [doc.files]);
+  const input = useMemo(
+    () => ({ source: calcSource, layers: doc.layers, tables, blocks, libraryKeys: libraryKeys ? libraryKeys.split(' ') : [] }),
+    [calcSource, doc.layers, tables, blocks, libraryKeys],
+  );
+  // A quick sheet is calculated here, in this very render, as always: what the window shows is the text as it is.
+  // One that took long goes to the worker, and the window answers meanwhile; back here once it is quick again.
+  const previous = latest.current.get(tab.id);
+  const quick = Date.now() >= (slowFor.current.get(tab.id) ?? 0) && (previous?.cost ?? 0) < WORKER_FROM_MS && !calculating.has(tab.id);
+  const here = useMemo(() => (quick ? calcClient().calculateHere(tab.id, input) : undefined), [quick, tab.id, input]);
+  if (here && latest.current.get(tab.id) !== here) {
+    latest.current.set(tab.id, here);
+    noteCost(tab.id, here.cost);
+  }
+  useEffect(() => {
+    if (!quick) calcClient().request(tab.id, input);
+  }, [quick, tab.id, input]);
+  // Until the first result of a tab comes, an empty sheet: its lines are shown, their values follow.
+  const done = here ?? latest.current.get(tab.id) ?? calculated.get(tab.id);
+  // A result of the worker for a text with other lines than now: laid over the text (logic/aligned.ts), never the
+  // lines laid out by it. With the same lines it stands as it is, as "recalculates when you stop" always had it.
   const evaluation = useMemo(() => {
-    const start = performance.now();
-    const result = sessions.evaluate(calcSource, doc.layers, tables, blocks, libraryKeys ? libraryKeys.split(' ') : []);
-    engine.cost = performance.now() - start;
-    engine.lastSource = calcSource;
-    return result;
-  }, [sessions, calcSource, doc.layers, tables, blocks, libraryKeys]);
+    const result = done?.evaluation ?? EMPTY_EVALUATION;
+    return done && linesIn(done.source) !== linesIn(doc.source) ? alignedEvaluation(result, doc.source, doc.layers, defaultRegistry) : result;
+  }, [done, doc.source, doc.layers]);
+  engine.cost = done?.cost ?? 0;
+  if (done) engine.lastSource = done.source;
+  else delete engine.lastSource;
   useEffect(() => {
     if (!waiting) return;
     const timer = setTimeout(() => setSettledSource({ tab: tab.id, source: doc.source }), SETTLE_MS);
@@ -3387,6 +3459,8 @@ export function App() {
           {ui.severity.warning}: {warnings}
         </span>
         {waiting && <span className="waiting">{t(ui, 'status.waiting')}</span>}
+        {/* Shown only when the calculation lasts (CSS: after 0.3 s), not at every key. */}
+        {!waiting && calculating.has(tab.id) && <span className="calculating">{t(ui, 'status.calculating')}</span>}
         {checks.length > 0 && (
           <span className={failedChecks > 0 ? 'bad' : ''}>
             {t(ui, 'checks.title')}: {checks.length - failedChecks}/{checks.length} ✓

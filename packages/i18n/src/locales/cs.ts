@@ -608,6 +608,7 @@ export const cs: Catalog = {
     'table.variantChoose': 'Počítat s variantou {variant}',
     'table.across': 'Tabulka na šířku (hodnoty vedle sebe)',
     'status.waiting': 'přepočítá se po dopsání…',
+    'status.calculating': 'Počítám…',
     'samples.field.00': 'Úvod a průvodce',
     'samples.field.01': 'Matematika a numerické metody',
     'samples.field.02': 'Fyzika',

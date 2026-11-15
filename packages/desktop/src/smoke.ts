@@ -82,6 +82,8 @@ export async function runSmokeTest(pdfPath: string, context: SmokeContext): Prom
     const imported = await importWithRealMouse(pdfPath.replace(/\.pdf$/i, '') + '-import.png');
     // In a tab of its own, last: the lines it puts in would be offered to the typing above.
     const formulaLibrary = await formulaLibraryWithRealInput(pdfPath.replace(/\.pdf$/i, '') + '-formula-library.png');
+    // A slow sheet in the worker: a tab of its own, after everything else.
+    const worker = await workerWithRealKeys();
     const printer = await printWindow('<!doctype html><meta charset="utf-8"><h1>Kalketa</h1><math><mfrac><mi>a</mi><mn>2</mn></mfrac></math>');
     const pdf = await printer.webContents.printToPDF({ preferCSSPageSize: true });
     printer.destroy();
@@ -89,8 +91,8 @@ export async function runSmokeTest(pdfPath: string, context: SmokeContext): Prom
     ok =
       state.mathFont && state.bridge && state.sideBySide && state.menus === 8 && state.toolbars > 0 && state.rows > 10 && state.summary > 0 && state.math > 0 && reshapedColumns === 3 && pdf.length > 1000 &&
       layers.deflection && layers.pickTaken.column.startsWith('→') && /mm|cm/.test(layers.pickTaken.text) && layers.newKeepsExample && layers.samplesOk && layers.derivations && layers.summaryOk && layers.definitionAtCursor && layers.sheetGridOk && layers.tableEnter && layers.solvedByFormula && layers.rootsAndExtremes && layers.userChart.ok && layers.relations.ok && layers.chartEdit && layers.quadraticSample.ok && layers.saveOnClose.ok && layers.wordPrinted && layers.wordColored && layers.paletteColored && layers.wordText.focused && layers.wordText.pane && layers.wordText.bold === 'dynamiky' && !layers.wordText.shown.includes('"') && layers.wordText.align === 'center' && layers.cellMarked === 'Síla na konci' && layers.systemFont !== '' && layers.cellFont.replace(/"/g, '').startsWith(layers.systemFont) && layers.cellDeleted && layers.paperRoots && layers.tableRowAdded && layers.tabs === 4 && layers.used === 1 && layers.errors === 0 && layers.citations === 1 && layers.notesPicture === 'FIGURE+img BLOCKQUOTE' && layers.notesPlaced === 'narrower centred' && layers.aiReadOnly && layers.multi && layers.functions && layers.solved && layers.ownUnits && layers.complex && layers.finance && layers.money && layers.rod && layers.calculus && layers.matrices && layers.charts && layers.functionBar && layers.revisions && layers.roots && layers.toolIcons && layers.aiSettings && layers.aiChat && layers.mcp && layers.pdfCleanup && layers.theoryLibrary && layers.study && layers.sheetPicture.offered && layers.sheetPicture.described && layers.licences && layers.help && layers.pictures && layers.blocksOk !== false && layers.mainHidden && layers.twoLayers === 'layer3 layer4' && /^main:\d+ layer\d+\*:\d+$/.test(layers.split) && layers.addKinds === 4 && layers.aiDeletable && layers.aiMenu > 2 && layers.tableStrip && layers.pastedTable.added.length === 1 && layers.pastedTable.text.includes('IPE 220') && layers.cellPaste.heads.join() === 'Nazev,Rho' && layers.cellPaste.units.join() === 'kg/m³' && layers.cellPaste.cells.join() === 'ocel,7850,hlinik,2700' && layers.renamedTables.includes('Hustoty') && !layers.renamedTables.includes('Tabulka2') && layers.unusedTables.includes('Hustoty') && layers.unusedTables.includes('Tabulka') && !layers.tablesAfterDelete.includes('Hustoty') && layers.tablesAfterDelete.includes('Materialy') && !layers.aiTabWhileEmpty && !layers.aiTabAfterClose && layers.q.includes('16,73');
-    ok = ok && insertMenu.ok && formulaLibrary.ok && rowTools.ok && controls.ok && typing.ok && imported.ok && start.shown && start.cards >= 20 && start.lead === 'R24-pruvodce-police' && start.pictures >= 12 && start.closed && start.tab === 'Vzor – Posouzení nosníku N1';
-    console.log(JSON.stringify({ ok, start, insertMenu, formulaLibrary, rowTools, controls, typing, imported, ...state, reshapedColumns, layers, pdfBytes: pdf.length }));
+    ok = ok && worker.ok && insertMenu.ok && formulaLibrary.ok && rowTools.ok && controls.ok && typing.ok && imported.ok && start.shown && start.cards >= 20 && start.lead === 'R24-pruvodce-police' && start.pictures >= 12 && start.closed && start.tab === 'Vzor – Posouzení nosníku N1';
+    console.log(JSON.stringify({ ok, start, worker, insertMenu, formulaLibrary, rowTools, controls, typing, imported, ...state, reshapedColumns, layers, pdfBytes: pdf.length }));
   } catch (err) {
     console.log(JSON.stringify({ ok: false, error: (err as Error).message, console: smokeConsole.slice(-5) }));
   }
@@ -551,6 +553,61 @@ async function matrixSizeWithRealMouse(contents: Electron.WebContents): Promise<
   return { line, ok: line === 'M_n := [1; 0; 0 | 0; 0; 0]' };
 }
 
+/**
+ * A slow sheet calculates in the worker (calc.worker.ts): Van der Pol with μ = 100 to t = 300 takes seconds. Once it
+ * was slow, a second such line is typed with the real keyboard while the worker calculates: the window answers every
+ * key (each round trip short), "Počítám…" shows, and both results come right (SciPy: y(300) = −1.5349, u(250) = −1.9611).
+ */
+async function workerWithRealKeys(): Promise<{ first: string; second: string; lags: number[]; calculating: boolean; ok: boolean }> {
+  const contents = smokeWindow!.webContents;
+  const shiftEnter = async () => {
+    contents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter', modifiers: ['shift'] });
+    contents.sendInputEvent({ type: 'char', keyCode: '\r', modifiers: ['shift'] });
+    contents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter', modifiers: ['shift'] });
+    await pause(150);
+  };
+  /** What the row shows after `head` (Y≔y(300)=), once it has its value; waited for as a person waits to see it. */
+  const valueOf = async (head: string, seconds: number): Promise<string> => {
+    const find = `[...document.querySelectorAll('.layer-view.active .page .row')].map((r) => r.textContent.replace(/\\s+/g, '')).map((t) => t.split(${JSON.stringify(head)})[1] ?? '').find((v) => /^−?\\d/.test(v)) ?? ''`;
+    for (let i = 0; i < seconds * 5 && !(await contents.executeJavaScript(find)); i++) await pause(200);
+    return (await contents.executeJavaScript(find)) as string;
+  };
+  await clickOn('.doc-tab-new');
+  await pause(500);
+  await clickOn('.layer-view.active .page .row[data-line="1"]');
+  await pressKey('End');
+  await pressKey('Enter');
+  await typeText('mu := 100');
+  await pressKey('Enter');
+  await typeText('solve y(t): y″ == mu·(1 - y^2)·y′ - y in 0 .. 300');
+  await shiftEnter();
+  await typeText('    y(0) == 2, y′(0) == 0');
+  await pressKey('Enter');
+  await typeText('Y := y(300)');
+  await pressKey('Enter');
+  const first = await valueOf('Y≔y(300)=', 30);
+  // The second slow line, typed while the sheet stays in the worker.
+  await typeText('solve u(t): u″ == mu·(1 - u^2)·u′ - u in 0 .. 250');
+  await shiftEnter();
+  await typeText('    u(0) == 2, u′(0) == 0');
+  await pressKey('Enter');
+  await typeText('U := u(250)');
+  // While it calculates: how long the window takes to answer, five times.
+  const lags: number[] = [];
+  let calculating = false;
+  for (let i = 0; i < 5; i++) {
+    const started = Date.now();
+    calculating = ((await contents.executeJavaScript(`!!document.querySelector('.statusbar .calculating')`)) as boolean) || calculating;
+    lags.push(Date.now() - started);
+    await pause(150);
+  }
+  await pressKey('Enter');
+  const second = await valueOf('U≔u(250)=', 30);
+  const ok = /^−1,53[45]/.test(first) && /^−1,96[01]/.test(second) && Math.max(...lags) < 400 && calculating;
+  if (!ok) console.log(JSON.stringify({ worker: { first, second, lags, calculating } }));
+  return { first, second, lags, calculating, ok };
+}
+
 /** Errors the page wrote to its console during the smoke test. */
 
 // Real input for the smoke test: the events go through Chromium's input
@@ -827,8 +884,10 @@ async function layersWithRealInput(picture: string) {
   }
   await pressKey('Enter');
   await typeText('w_bs := w_b(L_b/2) | mm');
-  await pause(400);
-  const deflection = (await contents.executeJavaScript(`[...document.querySelectorAll('.layer-view.active .page .row')].some((r) => r.textContent.replace(/\\s+/g, '').endsWith('=9,612mm'))`)) as boolean;
+  // The result comes from the worker once calculated (calc.worker.ts): looked for as a person waits to see it.
+  const deflected = `[...document.querySelectorAll('.layer-view.active .page .row')].some((r) => r.textContent.replace(/\\s+/g, '').endsWith('=9,612mm'))`;
+  for (let i = 0; i < 50 && !(await contents.executeJavaScript(deflected)); i++) await pause(100);
+  const deflection = (await contents.executeJavaScript(deflected)) as boolean;
 
   await clickOn('.sheet-scroll'); // done editing
 

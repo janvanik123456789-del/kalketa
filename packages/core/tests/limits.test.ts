@@ -119,7 +119,10 @@ describe('integrals', { timeout: 30_000 }, () => {
 describe('roots', { timeout: 30_000 }, () => {
   it('Wilkinson’s polynomial, as a product: its roots 1 … 20 exactly, sharpened on the exact coefficients (NumPy roots of the rounded ones: 8e-2 off)', () => {
     const product = Array.from({ length: 20 }, (_, i) => `(x - ${i + 1})`).join('·');
+    const started = Date.now();
     const v = run(`w := roots(${product}, x)`).values.get('w');
+    // The coefficients share their parts: each worked out once (6 s before, when every term was worked out again).
+    expect(Date.now() - started).toBeLessThan(3000);
     const roots = v?.type === 'vector' ? v.items.map((q) => q.si) : [];
     expect(roots).toHaveLength(20);
     roots.forEach((r, i) => expect(Math.abs(r - (i + 1))).toBeLessThan(1e-12));

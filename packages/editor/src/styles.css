@@ -101,7 +101,7 @@ button, select, input { font: inherit; }
 .statusbar .grow { flex: 1; }
 .statusbar .bad { color: var(--bad); font-weight: 600; }
 .statusbar .warn { color: #8a5a00; }
-.statusbar .waiting { color: var(--muted, #6b7280); font-style: italic; }
+.statusbar .waiting, .statusbar .calculating { color: var(--muted, #6b7280); font-style: italic; }
 
 /* Dialogs */
 /* The sheet moves down under the tool bar of a canvas edited in it. */
@@ -1033,3 +1033,7 @@ button.icon:hover { color: var(--accent); }
 .matrix-grid button { width: 22px; height: 22px; padding: 0; border: 1px solid var(--border, #d0d4da); border-radius: 2px; background: transparent; cursor: pointer; }
 .matrix-grid button.on { background: var(--accent-soft); border-color: var(--accent); }
 .matrix-grid-size { margin: 8px 0 0; }
+
+/* "Počítám…": only a calculation that lasts shows it, not every key. */
+.statusbar .calculating { animation: calc-appear 0s linear 0.3s both; }
+@keyframes calc-appear { from { visibility: hidden; } to { visibility: visible; } }

@@ -47,6 +47,12 @@ describe('formulas as LaTeX', () => {
     expect(() => katex.renderToString(line, { throwOnError: true })).not.toThrow();
   });
 
+  it('set the conditions of a solution apart from its equation (= 0 \\quad Ω ∈ ℝ, not 0 Ω ∈ ℝ)', () => {
+    const line = tex('k := 2 N/m\nm := 1 kg\nsolve Ω ∈ ℝ, Ω > 0 s^-2: (k - m·Ω)·(3·k - m·Ω) == 0');
+    expect(line).toContain('&= 0 \\quad \\Omega \\in \\mathbb{R}');
+    expect(() => katex.renderToString(line, { throwOnError: true })).not.toThrow();
+  });
+
   it('keep Greek letters, indices, roots, braces and frames', () => {
     const samples = [
       tex('M_k := 100 N·m\nτ_dov := 50 MPa\nd := cbrt(16·M_k/(π·τ_dov)) {box}'),

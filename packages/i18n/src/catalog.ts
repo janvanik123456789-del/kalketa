@@ -265,6 +265,7 @@ export const UI_KEYS = [
   'table.variants',
   'table.variantChoose',
   'status.waiting',
+  'status.calculating',
   'samples.field.00',
   'samples.field.01',
   'samples.field.02',

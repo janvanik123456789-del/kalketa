@@ -608,6 +608,7 @@ export const en: Catalog = {
     'table.variantChoose': 'Calculate with variant {variant}',
     'table.across': 'Table across (values side by side)',
     'status.waiting': 'recalculates when you stop…',
+    'status.calculating': 'Calculating…',
     'samples.field.00': 'Introduction and guide',
     'samples.field.01': 'Mathematics and numerical methods',
     'samples.field.02': 'Physics',

@@ -101,7 +101,8 @@ export function equationLatex(lines: readonly EquationLine[], defineOperator = '
     const sign = op === ':=' ? '=' : symbols(op);
     const lhs = line.lhs ? `${line.lead ? `${symbols(line.lead)} ` : ''}${toLatex(line.lhs)}` : '';
     if (rows.length === 0 || line.lhs) rows.push([lhs, sign, toLatex(line.rhs)]);
-    else rows.at(-1)!.push(sign, toLatex(line.rhs));
+    // A part without a sign (the conditions x ∈ ℝ, x > 0 after the equation) stands apart, not glued to it: 0 \quad Ω ∈ ℝ.
+    else rows.at(-1)!.push(sign || '\\quad', toLatex(line.rhs));
   });
   const tidy = (text: string) => text.replace(/\s+/g, ' ').trim();
   if (rows.length === 1) return tidy(rows[0]!.join(' '));

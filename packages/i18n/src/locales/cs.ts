@@ -121,7 +121,7 @@ export const cs: Catalog = {
     'E-FIRST-NONE': 'first: v zadaném rozsahu podmínka neplatí pro žádné celé číslo.',
     'E-FIRST-WHOLE': 'first zkouší celá čísla (nebo celé násobky jednotky meze, např. 1 cm, 2 cm, …); dolní mez {low} takové číslo není. Mez napište v menší jednotce (1 cm), nebo hledejte spojitě přes solve.',
     'E-ODE-SINGULAR': 'Rovnice pro {name}: u {at} nejde nejvyšší derivaci spočítat (řešení tam končí nebo přestává být hladké, třeba √h u h = 0 při vyprázdnění nádrže, nebo je v rovnici dělení nulou). Zkraťte interval nebo změňte podmínky.',
-    'E-ODE-STIFF': 'Rovnice pro {name} je tuhá: od {at} drží stabilita kroky metody tak krátké, že ani {steps} kroků nestačí na celý interval. Samo řešení tam nekončí. Zkraťte interval; řešič tuhých rovnic Kalketa zatím nemá.',
+    'E-ODE-STIFF': 'Rovnice pro {name} je tuhá a ani metoda pro tuhé rovnice nedošla s {steps} kroky dál než do {at}. Zkraťte interval.',
     'E-ODE-STEPS': 'Rovnice pro {name}: ani {steps} kroků nestačí na celý interval, řešení došlo jen do {at} (křivka kmitá rychleji, než kroky stačí sledovat). Zkraťte interval.',
     'W-CALCULUS-ACCURACY': '{function}: požadované přesnosti se nepodařilo dosáhnout (funkce má nespojitost nebo singularitu?); výsledek je odhad.',
     'E-MATRIX-SHAPE': 'Rozměry nesouhlasí pro „{operator}“: {left} a {right}.',

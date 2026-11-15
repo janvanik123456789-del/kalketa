@@ -36,18 +36,22 @@ describe('stiff equations', { timeout: 30_000 }, () => {
     expect(value(r, 'sum')).toBeCloseTo(1, 12);
   });
 
-  it('Robertson to t = 40: said to be stiff, not a fault of the equations', () => {
-    // Hairer & Wanner give A = 0.7158271, B = 9.185535e-6, C = 0.2841637 at t = 40; a fixed step cannot get there.
-    const codes = run(robertson('40')).diagnostics.filter((d) => d.severity === 'error').map((d) => d.code);
-    expect(codes).toEqual(['E-ODE-STIFF']);
+  it('Robertson to t = 40: solved by the method for stiff equations', () => {
+    // Hairer & Wanner give A = 0.7158271, B = 9.185535e-6, C = 0.2841637 at t = 40; Strata's own implicit methods
+    // 0.7158270688, 9.185534767e-6, 0.2841637457.
+    const r = run(robertson('40'));
+    expect(errors(r)).toEqual([]);
+    expect(value(r, 'A')).toBeCloseTo(0.7158270688, 8);
+    expect(value(r, 'B') / 9.185534767e-6).toBeCloseTo(1, 6);
+    expect(value(r, 'C')).toBeCloseTo(0.2841637457, 8);
+    expect(value(r, 'sum')).toBeCloseTo(1, 12);
   });
 
-  it('Van der Pol: μ = 10 solved to its digits by the steps of controlled error, μ = 100 said to be stiff', () => {
+  it('Van der Pol: μ = 10 by the steps of controlled error, μ = 100 by the method for stiff equations', () => {
     const vdp = (mu: number, end: number) => `mu := ${mu}\nsolve y(t): y″ == mu·(1 - y^2)·y′ - y in 0 .. ${end}\n    y(0) == 2, y′(0) == 0\nY := y(${end})`;
     // SciPy 2026-11-15, Radau and DOP853 at rtol 1e-12 agreeing: y(50) = −1.8379065179 for μ = 10, y(300) = −1.5348724010 for μ = 100.
     expect(value(run(vdp(10, 50)), 'Y')).toBeCloseTo(-1.8379065179, 7);
-    // y(300) = −1.5348724010 for μ = 100 (SciPy as above): steps held by stability, a stiff method's work.
-    expect(errors(run(vdp(100, 300)))).toEqual(['E-ODE-STIFF']);
+    expect(value(run(vdp(100, 300)), 'Y')).toBeCloseTo(-1.534872401, 5);
   });
 
   it('a pole is the end of the solution, not stiffness', () => {
@@ -203,10 +207,28 @@ describe('ODE beyond stiffness', { timeout: 60_000 }, () => {
     expect(errors(r)).toEqual([]);
   });
 
-  it('Van der Pol μ = 1000, Oregonator and E5 are said to be stiff', () => {
-    expect(errors(run('m := 1000\nsolve v(t): v″ == m·(1 - v^2)·v′ - v in 0 .. 3000\n    v(0) == 2, v′(0) == 0'))).toEqual(['E-ODE-STIFF']);
-    expect(errors(run('solve (a(t), b(t), c(t)): a′ == 77.27·(b + a·(1 - 8.375e-6·a - b)), b′ == (c - (1 + a)·b)/77.27, c′ == 0.161·(a - c) in 0 .. 360\n    a(0) == 1, b(0) == 2, c(0) == 3'))).toEqual(['E-ODE-STIFF']);
-    expect(errors(run('solve (a(t), b(t), c(t), d(t)): a′ == -7.89e-10·a - 1.1e7·a·c, b′ == 7.89e-10·a - 1.13e15·b·c, c′ == 7.89e-10·a - 1.1e7·a·c - 1.13e15·b·c + 1.13e3·d, d′ == 1.1e7·a·c - 1.13e3·d in 0 .. 1000\n    a(0) == 1.76e-3, b(0) == 0, c(0) == 0, d(0) == 0'))).toEqual(['E-ODE-STIFF']);
+  // References: SciPy 2026-11-15, Radau and LSODA at rtol 1e-12 agreeing to the digits used here.
+  it('Van der Pol μ = 1000 (v(3000) = −1.5106069367) by the method for stiff equations', () => {
+    const r = run('m := 1000\nsolve v(t): v″ == m·(1 - v^2)·v′ - v in 0 .. 3000\n    v(0) == 2, v′(0) == 0\nV := v(3000)');
+    expect(errors(r)).toEqual([]);
+    expect(value(r, 'V')).toBeCloseTo(-1.5106069367, 5);
+  });
+
+  it('the Oregonator to t = 360 (1.0008148703, 1228.17852, 132.055494)', () => {
+    const r = run('solve (a(t), b(t), c(t)): a′ == 77.27·(b + a·(1 - 8.375e-6·a - b)), b′ == (c - (1 + a)·b)/77.27, c′ == 0.161·(a - c) in 0 .. 360\n    a(0) == 1, b(0) == 2, c(0) == 3\nA := a(360)\nB := b(360)\nC := c(360)');
+    expect(errors(r)).toEqual([]);
+    expect(value(r, 'A') / 1.0008148703).toBeCloseTo(1, 5);
+    expect(value(r, 'B') / 1228.17852).toBeCloseTo(1, 4);
+    expect(value(r, 'C') / 132.055494).toBeCloseTo(1, 4);
+  });
+
+  it('E5 of Hairer & Wanner to t = 1000 (rates from 1e-10 to 1e15)', () => {
+    const r = run('solve (a(t), b(t), c(t), d(t)): a′ == -7.89e-10·a - 1.1e7·a·c, b′ == 7.89e-10·a - 1.13e15·b·c, c′ == 7.89e-10·a - 1.1e7·a·c - 1.13e15·b·c + 1.13e3·d, d′ == 1.1e7·a·c - 1.13e3·d in 0 .. 1000\n    a(0) == 1.76e-3, b(0) == 0, c(0) == 0, d(0) == 0\nA := a(1000)\nB := b(1000)\nC := c(1000)\nD := d(1000)');
+    expect(errors(r)).toEqual([]);
+    expect(value(r, 'A') / 1.7598392523773723e-3).toBeCloseTo(1, 8);
+    expect(value(r, 'B') / 1.4926184294189893e-13).toBeCloseTo(1, 6);
+    expect(value(r, 'C') / 8.232329873728889e-15).toBeCloseTo(1, 6);
+    expect(value(r, 'D') / 1.4102951306780004e-13).toBeCloseTo(1, 6);
   });
 
   it('the Arenstorf orbit closes after one period (x(T) = 0.994, y(T) = 0), not 0.18 off', () => {

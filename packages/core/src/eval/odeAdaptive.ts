@@ -6,8 +6,8 @@
  * shorter where the curve asks for it: a jump of the load, a fast swing, a curve that bends sharply.
  *
  * A point without a value on the way (√h below zero, a division by zero) or a number that is no longer finite makes
- * the step shorter too; where the steps shrink to nothing, the solution itself ends there. Where the steps run out
- * before the end, held short by stability rather than by accuracy, the equation is stiff.
+ * the step shorter too; where the steps shrink to nothing, the solution itself ends there. Where the steps are held
+ * short by stability rather than by accuracy, the equation is stiff: the Rosenbrock method takes over from there.
  */
 
 import { eigenvalues, type C } from '../functions/general.js';
@@ -49,12 +49,104 @@ export function dopriStep(f: Slope, x: number, y: readonly number[], h: number, 
   return { y: next, k7, error };
 }
 
-/** A curve from its origin: the points in the order reached, the slope at each, and the step that reached it. */
+/**
+ * One step of the Rosenbrock method of Shampine (Kaps–Rentrop form, order 4 with an embedded 3, A-stable; Hairer &
+ * Wanner, Solving ODE II, IV.7): linearly implicit, one Jacobian and one LU decomposition of I/(γ·h) − ∂f/∂y a step,
+ * no Newton iterations. Its stability does not hold the step short where a mode dies away fast: the method for stiff
+ * equations. Undefined where the matrix is singular (a shorter step is tried).
+ */
+export function rosenbrockStep(f: Slope, x: number, y: readonly number[], h: number, f0: readonly number[]): { y: number[]; error: number[] } | undefined {
+  const n = y.length;
+  const jac = jacobian(f, x, y, f0);
+  const dx = Math.sqrt(Number.EPSILON) * Math.max(Math.abs(x), Math.abs(h));
+  const fx = f(x + dx, y).map((v, i) => (v - f0[i]!) / dx);
+  const solve = luSolver(jac.map((row, i) => row.map((v, j) => (i === j ? 1 / (GAMMA * h) : 0) - v)));
+  if (!solve) return undefined;
+  const at = (terms: readonly (readonly [number, readonly number[]])[]) => y.map((v, j) => v + terms.reduce((s, [w, g]) => s + w * g[j]!, 0));
+  const g1 = solve(f0.map((v, i) => v + h * R_C1X * fx[i]!));
+  const f2 = f(x + R_A2X * h, at([[R_A21, g1]]));
+  const g2 = solve(f2.map((v, i) => v + h * R_C2X * fx[i]! + (R_C21 * g1[i]!) / h));
+  const f3 = f(x + R_A3X * h, at([[R_A31, g1], [R_A32, g2]]));
+  const g3 = solve(f3.map((v, i) => v + h * R_C3X * fx[i]! + (R_C31 * g1[i]! + R_C32 * g2[i]!) / h));
+  const g4 = solve(f3.map((v, i) => v + h * R_C4X * fx[i]! + (R_C41 * g1[i]! + R_C42 * g2[i]! + R_C43 * g3[i]!) / h));
+  const next = at([[R_B1, g1], [R_B2, g2], [R_B3, g3], [R_B4, g4]]);
+  const error = Array.from({ length: n }, (_, i) => R_E1 * g1[i]! + R_E2 * g2[i]! + R_E3 * g3[i]! + R_E4 * g4[i]!);
+  return { y: next, error };
+}
+
+// Shampine's parameters of the Rosenbrock method above.
+const GAMMA = 1 / 2;
+const [R_A21, R_A31, R_A32] = [2, 48 / 25, 6 / 25];
+const [R_C21, R_C31, R_C32, R_C41, R_C42, R_C43] = [-8, 372 / 25, 12 / 5, -112 / 125, -54 / 125, -2 / 5];
+const [R_B1, R_B2, R_B3, R_B4] = [19 / 9, 1 / 2, 25 / 108, 125 / 108];
+const [R_E1, R_E2, R_E3, R_E4] = [17 / 54, 7 / 36, 0, 125 / 108];
+const [R_C1X, R_C2X, R_C3X, R_C4X] = [1 / 2, -3 / 2, 121 / 50, 29 / 250];
+const [R_A2X, R_A3X] = [1, 3 / 5];
+
+/** ∂f/∂y at (x, y) by differences, J[i][j] = ∂f_i/∂y_j. */
+function jacobian(f: Slope, x: number, y: readonly number[], f0: readonly number[]): number[][] {
+  // A small part of a state beside a large one (B ≈ 1e-5 beside A ≈ 1 in Robertson's kinetics) moves by a share
+  // of the whole state, not of itself alone.
+  const size = Math.max(...y.map(Math.abs)) || 1;
+  const columns = y.map((_, j) => {
+    const dy = 1e-7 * Math.max(Math.abs(y[j]!), 1e-3 * size);
+    const moved = f(x, y.map((v, k) => (k === j ? v + dy : v)));
+    return moved.map((v, r) => (v - f0[r]!) / dy);
+  });
+  return y.map((_, i) => y.map((__, j) => columns[j]![i]!));
+}
+
+/** LU decomposition with partial pivoting: a solver of M·g = r; undefined for a singular or not finite matrix. */
+function luSolver(matrix: number[][]): ((r: readonly number[]) => number[]) | undefined {
+  const n = matrix.length;
+  const m = matrix.map((row) => [...row]);
+  const order = Array.from({ length: n }, (_, i) => i);
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < n; r++) if (Math.abs(m[r]![col]!) > Math.abs(m[pivot]![col]!)) pivot = r;
+    if (!(Math.abs(m[pivot]![col]!) > 0) || !Number.isFinite(m[pivot]![col]!)) return undefined;
+    [m[col], m[pivot]] = [m[pivot]!, m[col]!];
+    [order[col], order[pivot]] = [order[pivot]!, order[col]!];
+    for (let r = col + 1; r < n; r++) {
+      const factor = m[r]![col]! / m[col]![col]!;
+      m[r]![col] = factor;
+      for (let c = col + 1; c < n; c++) m[r]![c] = m[r]![c]! - factor * m[col]![c]!;
+    }
+  }
+  return (rhs) => {
+    const z = order.map((i) => rhs[i]!);
+    for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) z[i] = z[i]! - m[i]![j]! * z[j]!;
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = i + 1; j < n; j++) z[i] = z[i]! - m[i]![j]! * z[j]!;
+      z[i] = z[i]! / m[i]![i]!;
+    }
+    return z;
+  };
+}
+
+/**
+ * One step along a grid given, by the method that reached its end when the grid was made: the new state and its slope.
+ * The shooting needs the same points and the same method for every trial; a stiff stretch stays with Rosenbrock.
+ */
+export function stepAlong(f: Slope, x: number, y: readonly number[], h: number, k1: readonly number[], implicit: boolean): { y: number[]; k7: number[] } | undefined {
+  if (!implicit) {
+    const { y: next, k7 } = dopriStep(f, x, y, h, k1);
+    return { y: next, k7 };
+  }
+  const step = rosenbrockStep(f, x, y, h, k1);
+  return step ? { y: step.y, k7: f(x + h, step.y) } : undefined;
+}
+
+/**
+ * A curve from its origin: the points in the order reached, the slope at each, the step that reached it and whether
+ * that step was one of the method for stiff equations.
+ */
 export interface Path {
   readonly xs: number[];
   readonly ys: number[][];
   readonly ks: number[][];
   readonly hs: number[];
+  readonly implicit: boolean[];
 }
 
 /** Why an integration stopped before the end: a point without a value (or the steps shrank to nothing), or no steps left. */
@@ -67,15 +159,23 @@ export class OdeStop {
   ) {}
 }
 
+/** Steps left, at the pace of a stiff stretch, past which the method for stiff equations takes over. */
+const SWITCH_STEPS = 2000;
+/** The relative tolerance of a step of the method for stiff equations (order 4: tighter would cost many steps). */
+const IMPLICIT_RTOL = 1e-8;
+
 /**
  * The curve from (x0, y0) to x1 in steps of controlled error, none longer than hmax. `undefinedHere` tells an error of
  * the equation that means a point without a value (it shortens the step) from one that is a mistake of the sheet
  * (thrown on). `budget` counts the steps of the whole interval, shared by both ways from the origin.
+ *
+ * Every 500 steps the pace is looked at: where the steps are held short by stability (h·|Re λ| past 1.5) and more
+ * than 2000 would still be needed at that pace, the equation is stiff and the Rosenbrock method goes on from there.
  */
 export function adaptivePath(f: Slope, x0: number, y0: readonly number[], x1: number, hmax: number, budget: { used: number }, undefinedHere: (err: unknown) => boolean): Path {
   const direction = x1 >= x0 ? 1 : -1;
   const length = Math.abs(x1 - x0);
-  const path: Path = { xs: [x0], ys: [[...y0]], ks: [], hs: [0] };
+  const path: Path = { xs: [x0], ys: [[...y0]], ks: [], hs: [0], implicit: [false] };
   let k1: number[];
   try {
     k1 = f(x0, y0);
@@ -95,23 +195,26 @@ export function adaptivePath(f: Slope, x0: number, y0: readonly number[], x1: nu
   /** Where the curve was 500 steps ago: a curve that no longer moves on (u·u′ = −1 held at u = 0) ends there. */
   let checkpoint = x0;
   let tried = 0;
+  let implicit = false;
   while (direction * (x1 - x) > 1e-12 * length) {
     if (++budget.used > MAX_ADAPTIVE_STEPS) throw new OdeStop('steps', x, path);
     if (++tried % 500 === 0) {
       const moved = Math.abs(x - checkpoint);
       if (moved < 1e-9 * length) throw new OdeStop('undefined', x, path);
-      // Steps held short by stability do not grow again: where at this pace the steps left will not reach the end,
-      // the equation is said to be stiff now, not after all of them (Robertson to t = 40 would take 10⁵).
+      // Steps held short by stability do not grow again: stiff, the method for it from here on.
       const needed = (Math.abs(x1 - x) / moved) * 500;
-      if (budget.used + needed > MAX_ADAPTIVE_STEPS && Math.abs(h) * decay(f, x, y) > STIFF_RATIO) throw new OdeStop('steps', x, path);
+      if (!implicit && needed > SWITCH_STEPS && Math.abs(h) * decay(f, x, y) > STIFF_RATIO) implicit = true;
       checkpoint = x;
     }
     if (direction * (x + h - x1) > 0) h = x1 - x;
-    let trial: ReturnType<typeof dopriStep> | undefined;
+    let trial: { y: number[]; k7: number[]; error: number[] } | undefined;
     let cause: unknown;
     try {
-      trial = dopriStep(f, x, y, h, k1);
-      if (!trial.y.every(Number.isFinite) || !trial.k7.every(Number.isFinite)) trial = undefined;
+      if (implicit) {
+        const step = rosenbrockStep(f, x, y, h, k1);
+        trial = step && step.y.every(Number.isFinite) ? { ...step, k7: f(x + h, step.y) } : undefined;
+      } else trial = dopriStep(f, x, y, h, k1);
+      if (trial && (!trial.y.every(Number.isFinite) || !trial.k7.every(Number.isFinite))) trial = undefined;
     } catch (err) {
       if (!undefinedHere(err)) throw err;
       cause = err;
@@ -122,13 +225,16 @@ export function adaptivePath(f: Slope, x0: number, y0: readonly number[], x1: nu
       if (Math.abs(h) < smallest) throw new OdeStop('undefined', x, path, cause);
       continue;
     }
+    const rtol = implicit ? IMPLICIT_RTOL : ODE_RTOL;
     let worst = 0;
     trial.error.forEach((e, j) => {
-      const size = ODE_RTOL * Math.max(scale[j]!, Math.abs(y[j]!), Math.abs(trial!.y[j]!));
+      const size = rtol * Math.max(scale[j]!, Math.abs(y[j]!), Math.abs(trial!.y[j]!));
       if (size > 0) worst = Math.max(worst, Math.abs(e) / size);
       else if (e !== 0) worst = Infinity;
     });
-    const shorter = h * Math.max(0.2, Math.min(0.9, 0.9 * worst ** -0.2));
+    // Order 5 of Dormand–Prince, 4 of Rosenbrock: how the error goes with the step.
+    const power = implicit ? -0.25 : -0.2;
+    const shorter = h * Math.max(0.2, Math.min(0.9, 0.9 * worst ** power));
     // A jump of the right side (a load that starts at a point, a curve rising from zero there) has an error of the order
     // of the step itself: a step as short as can be is taken as it is. Many of them in a row are no jump: the curve ends.
     const atShortest = worst > 1 && Math.abs(shorter) < smallest;
@@ -143,7 +249,8 @@ export function adaptivePath(f: Slope, x0: number, y0: readonly number[], x1: nu
       path.ys.push(y);
       path.ks.push(k1);
       path.hs.push(Math.abs(h));
-      const grow = worst === 0 ? 5 : Math.min(5, Math.max(0.2, 0.9 * worst ** -0.2));
+      path.implicit.push(implicit);
+      const grow = worst === 0 ? 5 : Math.min(5, Math.max(0.2, 0.9 * worst ** power));
       h = direction * Math.min(hmax, Math.max(Math.abs(h) * grow, atShortest ? 5 * smallest : 0));
     } else {
       h = shorter;
@@ -170,16 +277,8 @@ export function stiffAlong(path: Path, f: Slope): number | undefined {
 /** The fastest mode that dies away at (x, y), as a rate; 0 where none does or the equation has no value there. */
 export function decay(f: Slope, x: number, y: readonly number[]): number {
   try {
-    const f0 = f(x, y);
-    // A small part of a state beside a large one (B ≈ 1e-5 beside A ≈ 1 in Robertson's kinetics) moves by a share
-    // of the whole state, not of itself alone.
-    const size = Math.max(...y.map(Math.abs)) || 1;
-    const columns = y.map((_, j) => {
-      const dy = 1e-7 * Math.max(Math.abs(y[j]!), 1e-3 * size);
-      const moved = f(x, y.map((v, k) => (k === j ? v + dy : v)));
-      return moved.map((v, r) => (v - f0[r]!) / dy);
-    });
-    const values = eigenvalues(y.map((_, r) => y.map((__, j): C => [columns[j]![r]!, 0])));
+    const jac = jacobian(f, x, y, f(x, y));
+    const values = eigenvalues(jac.map((row) => row.map((v): C => [v, 0])));
     return Math.max(0, ...(values ?? []).filter(([re]) => Number.isFinite(re)).map(([re]) => -re));
   } catch {
     return 0;

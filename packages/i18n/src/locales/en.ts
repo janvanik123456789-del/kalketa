@@ -121,7 +121,7 @@ export const en: Catalog = {
     'E-FIRST-NONE': 'first: in the range given the condition holds for no whole number.',
     'E-FIRST-WHOLE': 'first tries whole numbers (or whole multiples of the unit of the bound, such as 1 cm, 2 cm, …); the lower bound {low} is none. Write the bound in a smaller unit (1 cm), or search continuously with solve.',
     'E-ODE-SINGULAR': 'The equation for {name}: at {at} the highest derivative cannot be calculated (the solution ends there or stops being smooth, such as √h at h = 0 when a tank empties, or the equation divides by zero). Shorten the interval or change the conditions.',
-    'E-ODE-STIFF': 'The equation for {name} is stiff: from {at} on, stability holds the steps of the method so short that even {steps} steps do not cover the interval. The solution itself does not end there. Shorten the interval; Kalketa has no solver for stiff equations yet.',
+    'E-ODE-STIFF': 'The equation for {name} is stiff, and even the method for stiff equations did not get past {at} in {steps} steps. Shorten the interval.',
     'E-ODE-STEPS': 'The equation for {name}: even {steps} steps do not cover the interval, the solution reached {at} only (the curve swings faster than the steps can follow). Shorten the interval.',
     'W-CALCULUS-ACCURACY': '{function}: the requested accuracy was not reached (a discontinuity or singularity?); the result is an estimate.',
     'E-MATRIX-SHAPE': 'The sizes do not match for "{operator}": {left} and {right}.',

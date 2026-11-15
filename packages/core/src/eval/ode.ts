@@ -27,7 +27,7 @@ import { quantity, type FunctionValue, type Quantity, type Value } from '../valu
 import { asQuantity } from './coerce.js';
 import type { EvalContext } from './evaluator.js';
 import { withBareZero } from './zero.js';
-import { adaptivePath, dopriStep, MAX_ADAPTIVE_STEPS, OdeStop, stiffAlong, type Path } from './odeAdaptive.js';
+import { adaptivePath, MAX_ADAPTIVE_STEPS, OdeStop, stepAlong, type Path } from './odeAdaptive.js';
 
 type SolveStatement = Extract<Statement, { kind: 'solve' }>;
 type Evaluate = (expr: Expr, ctx: EvalContext) => Value;
@@ -51,6 +51,8 @@ interface Grid {
   readonly xs: readonly number[];
   readonly ys: readonly (readonly number[])[];
   readonly ds: readonly number[];
+  /** Whether the step that reached each point, from the origin, was one of the method for stiff equations. */
+  readonly implicit: readonly boolean[];
 }
 
 /** The name under which the equation reads the k-th derivative of the unknown: w″ -> w″ (w and k primes). */
@@ -144,17 +146,27 @@ export function solveOde(statement: SolveStatement, ctx: EvalContext, evaluate: 
   let reuse = false;
   let mismatch = false;
   let evaluated = false;
+  // Written for its highest derivative (w″ == −M(x)/(E·I), y′ == …): the right side is its value, one evaluation a point.
+  const explicit = equation.left.kind === 'prime' && equation.left.name === name && !equation.left.arg && equation.left.order === n && orderIn(equation.right, name) < n;
   const highest = (x: number, y: readonly number[]): number => {
+    const contextAt = (trial: number): EvalContext => ({
+      ...ctx,
+      warnings: [],
+      lookup: (asked: string, span: Span): Value => {
+        if (asked === variable) return quantity(x, dimX);
+        for (let k = 0; k <= n; k++) if (asked === primeName(name, k)) return quantity(k < n ? y[k]! : trial, dimOf(k));
+        return ctx.lookup(asked, span);
+      },
+    });
+    if (explicit) {
+      const value = asQuantity(evaluate(equation.right, contextAt(0)), equation.right.span);
+      const [left, right] = withBareZero(quantity(0, dimOf(n)), value, equation.left, equation.right);
+      if (!sameDim(left.dim, right.dim)) fail('E-UNIT-MISMATCH', equation.span, { operator: '==', left: baseUnitSymbol(left.dim), right: baseUnitSymbol(right.dim) });
+      evaluated = true;
+      return right.si;
+    }
     const at = (trial: number): Quantity => {
-      const inner: EvalContext = {
-        ...ctx,
-        warnings: [],
-        lookup: (asked: string, span: Span): Value => {
-          if (asked === variable) return quantity(x, dimX);
-          for (let k = 0; k <= n; k++) if (asked === primeName(name, k)) return quantity(k < n ? y[k]! : trial, dimOf(k));
-          return ctx.lookup(asked, span);
-        },
-      };
+      const inner = contextAt(trial);
       // "m·w″ + k·w == 0": a zero written without a unit is one of the other side's.
       const [left, right] = withBareZero(asQuantity(evaluate(equation.left, inner), equation.left.span), asQuantity(evaluate(equation.right, inner), equation.right.span), equation.left, equation.right);
       if (!sameDim(left.dim, right.dim)) fail('E-UNIT-MISMATCH', equation.span, { operator: '==', left: baseUnitSymbol(left.dim), right: baseUnitSymbol(right.dim) });
@@ -214,10 +226,9 @@ export function solveOde(statement: SolveStatement, ctx: EvalContext, evaluate: 
         if (!(err instanceof OdeStop)) throw err;
         // The steps shrank to nothing: the solution ends there (a pole, √h at h = 0, a division by zero).
         if (err.reason === 'undefined') singular(err.x);
-        // No steps left: held short by stability (stiff), or a curve swinging faster than any step can follow.
-        const stiff = stiffAlong(err.path, f);
-        if (stiff !== undefined) fail('E-ODE-STIFF', equation.span, { name, at: where(stiff), steps: MAX_ADAPTIVE_STEPS });
-        return fail('E-ODE-STEPS', equation.span, { name, at: where(err.x), steps: MAX_ADAPTIVE_STEPS });
+        // No steps left, even for the method for stiff equations where it took over: a curve swinging faster than any
+        // step can follow, or one too stiff even for it.
+        return fail(err.path.implicit.at(-1) ? 'E-ODE-STIFF' : 'E-ODE-STEPS', equation.span, { name, at: where(err.x), steps: MAX_ADAPTIVE_STEPS });
       }
     };
     const forward = origin < b ? run(b) : undefined;
@@ -226,11 +237,12 @@ export function solveOde(statement: SolveStatement, ctx: EvalContext, evaluate: 
     const xs = [...(backward ? backward.xs.slice(1).reverse() : []), origin, ...(forward ? forward.xs.slice(1) : [])];
     const ys = [...(backward ? backward.ys.slice(1).reverse() : []), [...values], ...(forward ? forward.ys.slice(1) : [])];
     const ks = [...(backward ? backward.ks.slice(1).reverse() : []), start.ks[0]!, ...(forward ? forward.ks.slice(1) : [])];
-    return { left: backward ? backward.xs.length - 1 : 0, xs, ys, ds: ks.map((k) => k[n - 1]!) };
+    const implicit = [...(backward ? backward.implicit.slice(1).reverse() : []), false, ...(forward ? forward.implicit.slice(1) : [])];
+    return { left: backward ? backward.xs.length - 1 : 0, xs, ys, ds: ks.map((k) => k[n - 1]!), implicit };
   };
   /** The curve along the points of a grid given (the shooting needs the same points for every trial). */
   const integrate = (mesh: Grid, values: readonly number[]): Grid => {
-    const { xs, left } = mesh;
+    const { xs, left, implicit } = mesh;
     const steps = xs.length - 1;
     const ys = new Array<number[]>(steps + 1);
     const ds = new Array<number>(steps + 1);
@@ -238,14 +250,14 @@ export function solveOde(statement: SolveStatement, ctx: EvalContext, evaluate: 
     const go = (from: number, to: number, k1: readonly number[]): number[] => {
       const x = xs[from]!;
       ds[from] = k1[n - 1]!;
-      let next: { y: number[]; k7: number[] };
+      let next: { y: number[]; k7: number[] } | undefined;
       try {
-        next = dopriStep(f, x, ys[from]!, xs[to]! - x, k1);
+        next = stepAlong(f, x, ys[from]!, xs[to]! - x, k1, implicit[to]!);
       } catch (err) {
         if (undefinedHere(err)) singular(x);
         throw err;
       }
-      if (!next.y.every(Number.isFinite) || !next.k7.every(Number.isFinite)) singular(x);
+      if (!next || !next.y.every(Number.isFinite) || !next.k7.every(Number.isFinite)) return singular(x);
       ys[to] = next.y;
       return next.k7;
     };
@@ -256,7 +268,7 @@ export function solveOde(statement: SolveStatement, ctx: EvalContext, evaluate: 
     k = atOrigin;
     for (let i = left; i > 0; i--) k = go(i, i - 1, k);
     ds[0] = k[n - 1]!;
-    return { left, xs, ys, ds };
+    return { left, xs, ys, ds, implicit };
   };
   /** The step of a grid that holds x. */
   const locate = (grid: Grid, x: number): number => {

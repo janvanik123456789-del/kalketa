@@ -24,7 +24,7 @@ import { quantity, type FunctionValue, type Quantity, type Value } from '../valu
 import { asQuantity } from './coerce.js';
 import type { EvalContext } from './evaluator.js';
 import { conditionOf, ODE_STEPS, orderIn, primeName, type OdeInfo } from './ode.js';
-import { adaptivePath, dopriStep, MAX_ADAPTIVE_STEPS, OdeStop, stiffAlong, type Path } from './odeAdaptive.js';
+import { adaptivePath, MAX_ADAPTIVE_STEPS, OdeStop, stepAlong, type Path } from './odeAdaptive.js';
 import { withBareZero } from './zero.js';
 
 type SolveStatement = Extract<Statement, { kind: 'solve' }>;
@@ -48,6 +48,8 @@ interface Grid {
   /** The highest derivative of each curve at each point. */
   readonly ds: readonly (readonly number[])[];
   readonly left: number;
+  /** Whether the step that reached each point, from the origin, was one of the method for stiff equations. */
+  readonly implicit: readonly boolean[];
 }
 
 export interface OdeSystemResult {
@@ -112,32 +114,51 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
   }
   const dimOf = (curve: Curve, k: number) => divideDims(curve.dim!, powerDim(dimX, k));
 
+  // Written for the highest derivatives (a′ == …, b′ == …, each curve on the left of one equation, none of them on the
+  // right): the right sides are their values, one evaluation of each a point.
+  const own = curves.map((curve) =>
+    differential.find((e) => e.left.kind === 'prime' && e.left.name === curve.name && !e.left.arg && e.left.order === curve.order && curves.every((d) => orderIn(e.right, d.name) < d.order)),
+  );
+  const explicit = own.every(Boolean) && new Set(own).size === curves.length;
   // The highest derivatives at x: each equation at zero and at one for each of them gives a small linear system.
   const highest = (x: number, y: readonly number[], p: readonly number[]): number[] => {
-    const residualsWith = (trial: readonly number[]): number[] => {
-      const inner: EvalContext = {
-        ...ctx,
-        warnings: [],
-        iterating: true,
-        lookup: (asked: string, span: Span): Value => {
-          if (asked === variable) return quantity(x, dimX);
-          const q = parameters.indexOf(asked);
-          if (q >= 0) return quantity(p[q]!, guesses[q]!.dim, guesses[q]!.hint ? { hint: guesses[q]!.hint! } : {});
-          for (const [c, curve] of curves.entries()) {
-            for (let k = 0; k <= curve.order; k++) {
-              if (asked === primeName(curve.name, k)) return quantity(k < curve.order ? y[curve.first + k]! : trial[c]!, dimOf(curve, k));
-            }
+    const contextAt = (trial: readonly number[]): EvalContext => ({
+      ...ctx,
+      warnings: [],
+      iterating: true,
+      lookup: (asked: string, span: Span): Value => {
+        if (asked === variable) return quantity(x, dimX);
+        const q = parameters.indexOf(asked);
+        if (q >= 0) return quantity(p[q]!, guesses[q]!.dim, guesses[q]!.hint ? { hint: guesses[q]!.hint! } : {});
+        for (const [c, curve] of curves.entries()) {
+          for (let k = 0; k <= curve.order; k++) {
+            if (asked === primeName(curve.name, k)) return quantity(k < curve.order ? y[curve.first + k]! : trial[c]!, dimOf(curve, k));
           }
-          return ctx.lookup(asked, span);
-        },
-      };
+        }
+        return ctx.lookup(asked, span);
+      },
+    });
+    const zero = curves.map(() => 0);
+    if (explicit) {
+      const inner = contextAt(zero);
+      const tops = own.map((e, c) => {
+        const value = asQuantity(evaluate(e!.right, inner), e!.right.span);
+        const [left, right] = withBareZero(quantity(0, dimOf(curves[c]!, curves[c]!.order)), value, e!.left, e!.right);
+        if (!sameDim(left.dim, right.dim)) fail('E-UNIT-MISMATCH', e!.span, { operator: '==', left: baseUnitSymbol(left.dim), right: baseUnitSymbol(right.dim) });
+        return right.si;
+      });
+      if (!tops.every(Number.isFinite)) fail('E-ODE-SINGULAR', statement.span, { name: first, at: where(x) });
+      evaluated = true;
+      return tops;
+    }
+    const residualsWith = (trial: readonly number[]): number[] => {
+      const inner = contextAt(trial);
       return differential.map((e) => {
         const [left, right] = withBareZero(asQuantity(evaluate(e.left, inner), e.left.span), asQuantity(evaluate(e.right, inner), e.right.span), e.left, e.right);
         if (!sameDim(left.dim, right.dim)) fail('E-UNIT-MISMATCH', e.span, { operator: '==', left: baseUnitSymbol(left.dim), right: baseUnitSymbol(right.dim) });
         return left.si - right.si;
       });
     };
-    const zero = curves.map(() => 0);
     const base = residualsWith(zero);
     const columns = curves.map((_, j) => {
       const r = residualsWith(zero.map((_, i) => (i === j ? 1 : 0)));
@@ -192,11 +213,10 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
         return adaptivePath(f, origin, start, to, hmax, budget, undefinedHere);
       } catch (err) {
         if (!(err instanceof OdeStop)) throw err;
-        // The steps shrank to nothing: the curves end there (a pole). No steps left: stiff, or swinging too fast.
+        // The steps shrank to nothing: the curves end there (a pole). No steps left, even for the method for stiff
+        // equations where it took over: too stiff even for it, or swinging faster than any step can follow.
         if (err.reason === 'undefined') singular(err.x);
-        const stiff = stiffAlong(err.path, f);
-        if (stiff !== undefined) fail('E-ODE-STIFF', statement.span, { name: first, at: where(stiff), steps: MAX_ADAPTIVE_STEPS });
-        return fail('E-ODE-STEPS', statement.span, { name: first, at: where(err.x), steps: MAX_ADAPTIVE_STEPS });
+        return fail(err.path.implicit.at(-1) ? 'E-ODE-STIFF' : 'E-ODE-STEPS', statement.span, { name: first, at: where(err.x), steps: MAX_ADAPTIVE_STEPS });
       }
     };
     const forward = origin < b ? run(b) : undefined;
@@ -205,11 +225,12 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
     const xs = [...(backward ? backward.xs.slice(1).reverse() : []), origin, ...(forward ? forward.xs.slice(1) : [])];
     const ys = [...(backward ? backward.ys.slice(1).reverse() : []), [...start], ...(forward ? forward.ys.slice(1) : [])];
     const ks = [...(backward ? backward.ks.slice(1).reverse() : []), begin.ks[0]!, ...(forward ? forward.ks.slice(1) : [])];
-    return { xs, ys, ds: ks.map(tops), left: backward ? backward.xs.length - 1 : 0 };
+    const implicit = [...(backward ? backward.implicit.slice(1).reverse() : []), false, ...(forward ? forward.implicit.slice(1) : [])];
+    return { xs, ys, ds: ks.map(tops), left: backward ? backward.xs.length - 1 : 0, implicit };
   };
   /** The curves along the points of a grid given (Newton's method needs the same points for every trial). */
   const integrate = (mesh: Grid, start: readonly number[], p: readonly number[]): Grid => {
-    const { xs, left } = mesh;
+    const { xs, left, implicit } = mesh;
     const steps = xs.length - 1;
     const ys = new Array<number[]>(steps + 1);
     const ds = new Array<number[]>(steps + 1);
@@ -225,8 +246,8 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
     const go = (from: number, to: number, k1: readonly number[]): number[] => {
       const x = xs[from]!;
       ds[from] = tops(k1);
-      const next = guarded(x, () => dopriStep(f, x, ys[from]!, xs[to]! - x, k1));
-      if (!next.y.every(Number.isFinite) || !next.k7.every(Number.isFinite)) singular(x);
+      const next = guarded(x, () => stepAlong(f, x, ys[from]!, xs[to]! - x, k1, implicit[to]!));
+      if (!next || !next.y.every(Number.isFinite) || !next.k7.every(Number.isFinite)) return singular(x);
       ys[to] = next.y;
       return next.k7;
     };
@@ -238,7 +259,7 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
     k = atOrigin;
     for (let i = left; i > 0; i--) k = go(i, i - 1, k);
     ds[0] = tops(k);
-    return { xs, ys, ds, left };
+    return { xs, ys, ds, left, implicit };
   };
 
   /** The step of a grid that holds x. */

@@ -2769,16 +2769,20 @@ async function layersWithRealInput(picture: string) {
   await typeText('k_t := 2');
   await pause(1500);
   // Watched all the time while typing: on a slow machine the keys come so far apart that it may wait out between them.
-  await contents.executeJavaScript(`(() => { window.__kalketaWaited = false; const seen = () => { if (document.querySelector('.statusbar .waiting')) window.__kalketaWaited = true; }; window.__kalketaWaitWatch = new MutationObserver(seen); window.__kalketaWaitWatch.observe(document.body, { childList: true, subtree: true }); })()`);
+  await contents.executeJavaScript(`(() => { window.__kalketaWaited = false; const seen = () => { if (document.querySelector('.statusbar .waiting, .statusbar .calculating')) window.__kalketaWaited = true; }; window.__kalketaWaitWatch = new MutationObserver(seen); window.__kalketaWaitWatch.observe(document.body, { childList: true, subtree: true }); })()`);
   const typedAt = Date.now();
   await typeText('34567');
   const typing = Date.now() - typedAt;
-  const waitingShown = (await contents.executeJavaScript(`(() => { window.__kalketaWaitWatch.disconnect(); return window.__kalketaWaited || !!document.querySelector('.statusbar .waiting'); })()`)) as boolean;
+  const waitingShown = (await contents.executeJavaScript(`(() => { window.__kalketaWaitWatch.disconnect(); return window.__kalketaWaited || !!document.querySelector('.statusbar .waiting, .statusbar .calculating'); })()`)) as boolean;
+  // Calculated once the typing stops: in the window or, for a sheet that was slow, in the worker (up to ten seconds).
+  const quiet = `!document.querySelector('.statusbar .waiting, .statusbar .calculating')`;
   await pause(1500);
+  for (let i = 0; i < 85 && !(await contents.executeJavaScript(quiet)); i++) await pause(100);
   const slowTyping = {
     typing,
     waitingShown,
-    settled: (await contents.executeJavaScript(`!document.querySelector('.statusbar .waiting')`)) as boolean,
+    settled: (await contents.executeJavaScript(quiet)) as boolean,
+    status: (await contents.executeJavaScript(`document.querySelector('.statusbar')?.textContent ?? ''`)) as string,
     value: (await contents.executeJavaScript(`[...document.querySelectorAll('${crankRows}')].map((r) => r.textContent.replace(/\s+/g, '')).find((t) => t.includes('k_t')) ?? ''`)) as string,
   };
   // A problem from a collection: differentials as relations, its derivations checked, its own picture.

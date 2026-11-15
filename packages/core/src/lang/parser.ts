@@ -352,6 +352,10 @@ function asDifference(expr: Expr): Expr {
   if (expr.kind === 'number' && expr.unit?.kind === 'unit-name' && (expr.unit.name === '°C' || expr.unit.name === '°F')) {
     return { ...expr, unit: { ...expr.unit, name: `Δ${expr.unit.name}` } };
   }
+  // ΔT := x*°C as ΔT := 50 °C: the unit of the product is that of a difference.
+  if (expr.kind === 'binary' && expr.operator === '*' && expr.right.kind === 'unit' && expr.right.unit.kind === 'unit-name' && (expr.right.unit.name === '°C' || expr.right.unit.name === '°F')) {
+    return { ...expr, right: { ...expr.right, unit: { ...expr.right.unit, name: `Δ${expr.right.unit.name}` } } };
+  }
   return expr;
 }
 
@@ -936,7 +940,19 @@ class LineParser {
     const base = this.parsePostfix();
     if (this.peek().type !== '^') return base;
     this.next();
-    return this.binary('^', base, this.parseUnary());
+    // Written in brackets, 2^(3 m), the exponent is what the brackets hold (and an error with its unit).
+    const bracketed = this.peek().type === '(' || (this.peek().type === '-' && this.peek(1).type === '(');
+    const exponent = this.parseUnary();
+    // 2.5·10^-4 m^3, 3·10^2 mm: a unit after the number of an exponent belongs to the whole power, as books write it.
+    // An exponent has no unit, so it never belongs there.
+    const number = bracketed ? undefined : exponent.kind === 'number' ? exponent : exponent.kind === 'unary' && exponent.operand.kind === 'number' ? exponent.operand : undefined;
+    if (number?.unit) {
+      const { unit, ...bare } = number;
+      const plain: Expr = exponent.kind === 'unary' ? { ...exponent, operand: { ...bare, span: bare.span } } : bare;
+      const power = this.binary('^', base, plain);
+      return { kind: 'binary', operator: '*', left: power, right: { kind: 'unit', unit, span: unit.span }, span: spanOf(base, unit) };
+    }
+    return this.binary('^', base, exponent);
   }
 
   private parsePostfix(): Expr {

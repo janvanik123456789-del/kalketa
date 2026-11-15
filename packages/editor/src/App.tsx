@@ -397,7 +397,12 @@ export function App() {
   // (a pause, the line left), and is then calculated whole. A quick sheet answers every key as before.
   const [settledSource, setSettledSource] = useState<{ readonly tab: number; readonly source: string } | undefined>();
   const lastCalculated = engine.lastSource;
+  // A sheet that took long calculates in the worker (below): the window answers anyway, and of the texts typed only the
+  // newest waits there, so it needs no waiting for a pause; that is for a sheet calculated here.
+  const previous = latest.current.get(tab.id);
+  const inWorker = Date.now() < (slowFor.current.get(tab.id) ?? 0) || (previous?.cost ?? 0) >= WORKER_FROM_MS || calculating.has(tab.id);
   const waiting =
+    !inWorker &&
     engine.cost > SLOW_CALCULATION_MS &&
     lastCalculated !== undefined &&
     lastCalculated !== doc.source &&
@@ -412,8 +417,7 @@ export function App() {
   );
   // A quick sheet is calculated here, in this very render, as always: what the window shows is the text as it is.
   // One that took long goes to the worker, and the window answers meanwhile; back here once it is quick again.
-  const previous = latest.current.get(tab.id);
-  const quick = Date.now() >= (slowFor.current.get(tab.id) ?? 0) && (previous?.cost ?? 0) < WORKER_FROM_MS && !calculating.has(tab.id);
+  const quick = !inWorker;
   const here = useMemo(() => (quick ? calcClient().calculateHere(tab.id, input) : undefined), [quick, tab.id, input]);
   if (here && latest.current.get(tab.id) !== here) {
     latest.current.set(tab.id, here);

@@ -139,6 +139,8 @@ Nejčastější past jednotkových systémů. Pravidla (**převzato z Calcpadu +
   - `T_2 | °C` dá 621,3 °C, ne 894,45 Δ°C; `t − T` a `T − t` teploty ve °C a v K dají rozdíl (stejná teplota 0);
   - součin teploty v K (`p·V = m·r·T`, `T_2/T_1`) je termodynamická teplota a **nehlásí varování**; varuje jen teplota ve °C nebo °F v součinu (`m·c·t` je spíš záměna s rozdílem);
   - součet dvou teplot v K (průměr `(T_1 + T_2)/2`) je v pořádku; teplota v K přičtená k teplotě ve °C se počítá jako rozdíl s varováním `W-TEMP-AS-DIFFERENCE`; teplota pod 150 K vedle teploty ve °C nebo °F dostane varování `W-TEMP-LOW-KELVIN` (spíš je to rozdíl bez Δ ve jménu).
+- **Číslo krát `°C` je teplota (0.7):** `T := x*°C` i `20*°C` je teplota jako `20 °C` (`T | K` dá 293,15 K, dřív tiše 20 K); jméno rozdílu (`ΔT := x*°C`) ji drží jako rozdíl. V jednotce (`J/(kg·°C)`) zůstává `°C` rozdílem. Past, kterou opravil i Quire (0.3.0).
+- **Jednotka za mocninou deseti (0.7):** `2.5*10^-4 m^3`, `3*10^2 mm`, `2·10^5 MPa` jako v učebnicích: jednotka za číslem exponentu patří celé mocnině, exponent jednotku nemá (dřív chyba `E-POWER-DIM`). Exponent v závorce (`2^(3 m)`) zůstává chybou.
 - **Převrácená jednotka za číslem (2026-10-26):** `12e-6 1/°C`, `50 1/s`, `3 1/(m·s)` jako v knihách (vedle sebe dvě čísla jinak součin nejsou).
 - **Jednotka v závorce za číslem nebo výrazem (2026-10-27):** `K_s := 1.8e-10 (mol/l)^2`, `K_s := 10^(-pK_s) (mol/l)^3` jako součiny rozpustnosti v knihách: mocnina patří jen jednotce, ne číslu. Obsahuje-li závorka jméno definované výše nebo cokoli jiného než jednotky, zůstává součinem (`2(a + b)`, `2(L)`).
 

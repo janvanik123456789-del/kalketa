@@ -356,6 +356,12 @@ function evaluateBinary(op: BinaryOperator, leftExpr: Expr, rightExpr: Expr, spa
   }
 
   const left = evaluate(leftExpr, ctx);
+  // x·°C, 20*°C: a number times the unit of a temperature alone is a temperature, as 20 °C is (T := x*°C, then
+  // T | K is 293,15 K, not 20 K). In a unit (J/(kg·°C)) and under the name of a difference (ΔT := x*°C) it stays one.
+  if (op === '*' && rightExpr.kind === 'unit' && left.type === 'quantity' && isDimensionless(left.dim) && !left.im && !left.hint && !left.absolute) {
+    const unit = resolveUnit(rightExpr.unit, ctx.registry);
+    if (unit.offset !== undefined) return quantity(left.si * unit.factor + unit.offset, unit.dim, { absolute: true, hint: unit });
+  }
   const right = evaluate(rightExpr, ctx);
 
   // Text and booleans can be tested for equality ("S235" == material.trida).

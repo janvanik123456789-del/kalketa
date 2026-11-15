@@ -332,3 +332,29 @@ describe('temperatures and their differences as books write them', () => {
     expect(codes('t := 15 °C\nx := 10 K\nt - x')).toEqual(['W-TEMP-LOW-KELVIN']);
   });
 });
+
+describe('traps of rivals (Quire 0.3.0 and #79, checked 2026-11-15)', () => {
+  const si = (source: string, name: string) => {
+    const v = evaluateSheet(source).values.get(name);
+    return v?.type === 'quantity' ? v.si : Number.NaN;
+  };
+
+  it('a number times °C alone is a temperature, as 20 °C is; under the name of a difference it stays one', () => {
+    expect(si('x := 20\nT := x*°C\nK := T | K', 'K')).toBeCloseTo(293.15, 10);
+    expect(si('K := 20*°C | K', 'K')).toBeCloseTo(293.15, 10);
+    expect(si('T := -5*°C | K', 'T')).toBeCloseTo(268.15, 10);
+    expect(si('x := 68\nT := x*°F | °C', 'T')).toBeCloseTo(293.15, 10);
+    expect(si('x := 20\nΔT := x*°C\nK := ΔT | K', 'K')).toBeCloseTo(20, 10);
+    // In a unit °C is still a difference: J/(kg·°C) is J/(kg·K).
+    expect(si('c := 4180 J/(kg·°C)\nQ := 2 kg·c·10 K', 'Q')).toBeCloseTo(83600, 6);
+  });
+
+  it('a unit after the number of an exponent belongs to the whole power, as books write 2.5·10⁻⁴ m³', () => {
+    expect(si('W := 2.5*10^-4 m^3', 'W')).toBeCloseTo(2.5e-4, 15);
+    expect(si('a := 3*10^2 mm', 'a')).toBeCloseTo(0.3, 12);
+    expect(si('b := 10^2 m + 1 m', 'b')).toBeCloseTo(101, 12);
+    expect(si('E := 2·10^5 MPa', 'E')).toBeCloseTo(2e11, 0);
+    expect(si('α := 1.2·10^-5 1/K', 'α')).toBeCloseTo(1.2e-5, 18);
+    expect(codes('W := 2.5*10^-4 m^3')).toEqual([]);
+  });
+});

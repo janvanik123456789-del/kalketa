@@ -12,6 +12,6 @@
 15 check: true
 16 text: none
 17 definition x_konec: 1 m
-18 definition v_konec: 1.55628e-7 m/s
+18 definition v_konec: -1.86147e-10 m/s
 19 check: true
 20 check: true

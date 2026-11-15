@@ -108,6 +108,7 @@ export const DIAGNOSTIC_SEVERITY = {
   'W-ODE-ACCURACY': 'warning',
   'E-ODE-SINGULAR': 'error',
   'E-ODE-STIFF': 'error',
+  'E-ODE-STEPS': 'error',
   'E-SOLVE-VALUE-FORM': 'error',
   'E-FIRST-NONE': 'error',
   'E-FIRST-WHOLE': 'error',

@@ -42,11 +42,12 @@ describe('stiff equations', { timeout: 30_000 }, () => {
     expect(codes).toEqual(['E-ODE-STIFF']);
   });
 
-  it('Van der Pol: μ = 10 solved, μ = 100 said to be stiff', () => {
+  it('Van der Pol: μ = 10 solved to its digits by the steps of controlled error, μ = 100 said to be stiff', () => {
     const vdp = (mu: number, end: number) => `mu := ${mu}\nsolve y(t): y″ == mu·(1 - y^2)·y′ - y in 0 .. ${end}\n    y(0) == 2, y′(0) == 0\nY := y(${end})`;
-    // SciPy (Radau, rtol 1e-10): y(50) = −1.837907 for μ = 10.
-    expect(value(run(vdp(10, 50)), 'Y')).toBeCloseTo(-1.837907, 2);
-    expect(run(vdp(100, 300)).diagnostics.filter((d) => d.severity === 'error').map((d) => d.code)).toEqual(['E-ODE-STIFF']);
+    // SciPy 2026-11-15, Radau and DOP853 at rtol 1e-12 agreeing: y(50) = −1.8379065179 for μ = 10, y(300) = −1.5348724010 for μ = 100.
+    expect(value(run(vdp(10, 50)), 'Y')).toBeCloseTo(-1.8379065179, 7);
+    // y(300) = −1.5348724010 for μ = 100 (SciPy as above): steps held by stability, a stiff method's work.
+    expect(errors(run(vdp(100, 300)))).toEqual(['E-ODE-STIFF']);
   });
 
   it('a pole is the end of the solution, not stiffness', () => {
@@ -195,11 +196,11 @@ describe('ODE beyond stiffness', { timeout: 60_000 }, () => {
     expect(value(r, 'B')).toBeCloseTo(-4.90268754113, 3);
   });
 
-  it('a jump in the right side: the right value, with a warning', () => {
+  it('a jump in the right side: the right value, the steps shortened at the jump', () => {
     const r = run('solve s(t): s′ == sign(1 - t) in 0 .. 2\n    s(0) == 0\nA := s(1)\nB := s(2)');
-    expect(value(r, 'A')).toBeCloseTo(1, 3);
-    expect(value(r, 'B')).toBeCloseTo(0, 6);
-    expect(warned(r)).toBe(true);
+    expect(value(r, 'A')).toBeCloseTo(1, 7);
+    expect(value(r, 'B')).toBeCloseTo(0, 7);
+    expect(errors(r)).toEqual([]);
   });
 
   it('Van der Pol μ = 1000, Oregonator and E5 are said to be stiff', () => {
@@ -208,7 +209,7 @@ describe('ODE beyond stiffness', { timeout: 60_000 }, () => {
     expect(errors(run('solve (a(t), b(t), c(t), d(t)): a′ == -7.89e-10·a - 1.1e7·a·c, b′ == 7.89e-10·a - 1.13e15·b·c, c′ == 7.89e-10·a - 1.1e7·a·c - 1.13e15·b·c + 1.13e3·d, d′ == 1.1e7·a·c - 1.13e3·d in 0 .. 1000\n    a(0) == 1.76e-3, b(0) == 0, c(0) == 0, d(0) == 0'))).toEqual(['E-ODE-STIFF']);
   });
 
-  it.fails('the Arenstorf orbit closes after one period (x(T) = 0.994, y(T) = 0), not 0.18 off', () => {
+  it('the Arenstorf orbit closes after one period (x(T) = 0.994, y(T) = 0), not 0.18 off', () => {
     const r = run('μ := 0.012277471\nν := 1 - μ\nT := 17.0652165601579625588917206249\nsolve (x(t), y(t)): x″ == x + 2·y′ - ν·(x + μ)/((x + μ)^2 + y^2)^1.5 - μ·(x - ν)/((x - ν)^2 + y^2)^1.5, y″ == y - 2·x′ - ν·y/((x + μ)^2 + y^2)^1.5 - μ·y/((x - ν)^2 + y^2)^1.5 in 0 .. T\n    x(0) == 0.994, x′(0) == 0, y(0) == 0, y′(0) == -2.00158510637908252240537862224\nY := y(T)');
     expect(Math.abs(value(r, 'Y'))).toBeLessThan(1e-3);
   });

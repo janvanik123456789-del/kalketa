@@ -10,30 +10,28 @@
  *       guess P = 800 kN
  *
  * Each equation is taken as linear in the highest derivatives, which may mix (L_1·i_1′ + M·i_2′ == u): their values are
- * a small system at every point. Integrated with Runge–Kutta of the 4th order, steps doubled until the curves settle.
+ * a small system at every point. Integrated with Dormand–Prince 5(4) in steps of controlled error (odeAdaptive.ts).
  * Conditions all at one point give the curves directly; otherwise the values at the start and the unknown numbers are
  * found by Newton's method on the conditions. An unknown number needs a condition of its own, and a guess: which mode of
  * a beam comes out depends on it.
  */
 
-import { CalcError, diagnostic, fail, type Span } from '../diagnostics.js';
+import { CalcError, fail, type Span } from '../diagnostics.js';
 import type { Expr, Statement } from '../lang/ast.js';
 import { divideDims, multiplyDims, powerDim, sameDim, type Dimension } from '../units/dimension.js';
 import { baseUnitSymbol } from '../units/display.js';
 import { quantity, type FunctionValue, type Quantity, type Value } from '../values/value.js';
 import { asQuantity } from './coerce.js';
 import type { EvalContext } from './evaluator.js';
-import { conditionOf, firstStiffPoint, ODE_STEPS, orderIn, primeName, type OdeInfo } from './ode.js';
+import { conditionOf, ODE_STEPS, orderIn, primeName, type OdeInfo } from './ode.js';
+import { adaptivePath, dopriStep, MAX_ADAPTIVE_STEPS, OdeStop, stiffAlong, type Path } from './odeAdaptive.js';
 import { withBareZero } from './zero.js';
 
 type SolveStatement = Extract<Statement, { kind: 'solve' }>;
 type Evaluate = (expr: Expr, ctx: EvalContext) => Value;
 
-const MAX_STEPS = 3200;
 /** Errors of a point the curves reach without a value: the solution ends there or the steps were too long. */
 const UNDEFINED_ON_THE_WAY: ReadonlySet<string> = new Set(['E-DIV-ZERO', 'E-DOMAIN', 'E-NOT-FINITE']);
-const TOLERANCE = 1e-6;
-const ACCEPTABLE = 1e-4;
 const MAX_NEWTON = 40;
 
 interface Curve {
@@ -152,22 +150,20 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
     const solved = finite ? solveLinear(matrix, base.map((v) => -v)) : undefined;
     if (!solved) {
       if (!evaluated) fail('E-ODE-FORM', statement.span, { name: first });
-      failedAt = x;
       fail('E-ODE-SINGULAR', statement.span, { name: first, at: where(x) });
     }
     evaluated = true;
     return solved;
   };
-  /** Whether the equations were solved for their highest derivatives once; where the last integration found no value. */
+  /** Whether the equations were solved for their highest derivatives once. */
   let evaluated = false;
-  let failedAt = a;
-  let failedGrid: { xs: readonly number[]; ys: readonly (number[] | undefined)[] } | undefined;
   const where = (x: number) => `${variable} = ${Number(x.toPrecision(4))}`;
 
   // All conditions at one point, one for each state, and nothing sought: the curves go out from there both ways.
   const direct = parameters.length === 0 && conditions.every((c) => c.order < c.curve.order && Math.abs(c.at - conditions[0]!.at) <= 1e-12 * (b - a));
   const origin = direct ? Math.min(b, Math.max(a, conditions[0]!.at)) : a;
-  const before = origin <= a ? 0 : origin >= b ? ODE_STEPS : Math.min(ODE_STEPS - 1, Math.max(1, Math.round((ODE_STEPS * (origin - a)) / (b - a))));
+  // No step longer than the uniform grid of before: the curves between the points are interpolated from them.
+  const hmax = (b - a) / ODE_STEPS;
 
   /** The slopes of the whole state at x, as the integration takes them. */
   const integrateSlope = (x: number, y: readonly number[], p: readonly number[]): number[] => {
@@ -179,58 +175,81 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
     });
     return slope;
   };
-  const integrate = (steps: number, start: readonly number[], p: readonly number[]): Grid => {
-    const left = before * (steps / ODE_STEPS);
-    const xs = Array.from({ length: steps + 1 }, (_, i) => (i <= left ? (left === 0 ? a : a + ((origin - a) * i) / left) : origin + ((b - origin) * (i - left)) / (steps - left)));
+  /** The highest derivative of each curve, from the slopes of the state. */
+  const tops = (k: readonly number[]) => curves.map((curve) => k[curve.first + curve.order - 1]!);
+  // A point without a value on the way (once the form of the equations is known good): a shorter step, or the end.
+  const undefinedHere = (err: unknown) => evaluated && err instanceof CalcError && (UNDEFINED_ON_THE_WAY.has(err.diagnostic.code) || err.diagnostic.code === 'E-ODE-SINGULAR');
+  const singular = (x: number): never => fail('E-ODE-SINGULAR', statement.span, { name: first, at: where(x) });
+
+  /** Steps tried for the curves, both ways from the origin. */
+  const budget = { used: 0 };
+  /** The curves from the state at the origin in steps of controlled error: the grid of points they pick. */
+  const adaptive = (start: readonly number[], p: readonly number[]): Grid => {
+    budget.used = 0;
+    const f = (x: number, y: readonly number[]) => integrateSlope(x, y, p);
+    const run = (to: number): Path => {
+      try {
+        return adaptivePath(f, origin, start, to, hmax, budget, undefinedHere);
+      } catch (err) {
+        if (!(err instanceof OdeStop)) throw err;
+        // The steps shrank to nothing: the curves end there (a pole). No steps left: stiff, or swinging too fast.
+        if (err.reason === 'undefined') singular(err.x);
+        const stiff = stiffAlong(err.path, f);
+        if (stiff !== undefined) fail('E-ODE-STIFF', statement.span, { name: first, at: where(stiff), steps: MAX_ADAPTIVE_STEPS });
+        return fail('E-ODE-STEPS', statement.span, { name: first, at: where(err.x), steps: MAX_ADAPTIVE_STEPS });
+      }
+    };
+    const forward = origin < b ? run(b) : undefined;
+    const backward = origin > a ? run(a) : undefined;
+    const begin = (forward ?? backward)!;
+    const xs = [...(backward ? backward.xs.slice(1).reverse() : []), origin, ...(forward ? forward.xs.slice(1) : [])];
+    const ys = [...(backward ? backward.ys.slice(1).reverse() : []), [...start], ...(forward ? forward.ys.slice(1) : [])];
+    const ks = [...(backward ? backward.ks.slice(1).reverse() : []), begin.ks[0]!, ...(forward ? forward.ks.slice(1) : [])];
+    return { xs, ys, ds: ks.map(tops), left: backward ? backward.xs.length - 1 : 0 };
+  };
+  /** The curves along the points of a grid given (Newton's method needs the same points for every trial). */
+  const integrate = (mesh: Grid, start: readonly number[], p: readonly number[]): Grid => {
+    const { xs, left } = mesh;
+    const steps = xs.length - 1;
     const ys = new Array<number[]>(steps + 1);
     const ds = new Array<number[]>(steps + 1);
-    failedGrid = { xs, ys };
-    const f = (x: number, y: readonly number[]): { slope: number[]; top: number[] } => {
-      const top = highest(x, y, p);
-      const slope = new Array<number>(size);
-      curves.forEach((curve, c) => {
-        for (let k = 0; k < curve.order - 1; k++) slope[curve.first + k] = y[curve.first + k + 1]!;
-        slope[curve.first + curve.order - 1] = top[c]!;
-      });
-      return { slope, top };
-    };
-    const go = (from: number, to: number) => {
-      const [x, y, h] = [xs[from]!, ys[from]!, xs[to]! - xs[from]!];
-      let next: number[];
+    const f = (x: number, y: readonly number[]) => integrateSlope(x, y, p);
+    const guarded = <T>(x: number, run: () => T): T => {
       try {
-        const k1 = f(x, y);
-        ds[from] = k1.top;
-        const k2 = f(x + h / 2, y.map((v, j) => v + (h / 2) * k1.slope[j]!)).slope;
-        const k3 = f(x + h / 2, y.map((v, j) => v + (h / 2) * k2[j]!)).slope;
-        const k4 = f(x + h, y.map((v, j) => v + h * k3[j]!)).slope;
-        next = y.map((v, j) => v + (h / 6) * (k1.slope[j]! + 2 * k2[j]! + 2 * k3[j]! + k4[j]!));
+        return run();
       } catch (err) {
-        // A point without a value on the way: where the curves reached, not only what.
-        if (evaluated && err instanceof CalcError && UNDEFINED_ON_THE_WAY.has(err.diagnostic.code)) {
-          failedAt = x;
-          fail('E-ODE-SINGULAR', statement.span, { name: first, at: where(x) });
-        }
-        if (err instanceof CalcError && err.diagnostic.code === 'E-ODE-SINGULAR') failedAt = x;
+        if (undefinedHere(err)) singular(x);
         throw err;
       }
-      if (!next.every(Number.isFinite)) {
-        failedAt = x;
-        fail('E-ODE-SINGULAR', statement.span, { name: first, at: where(x) });
-      }
-      ys[to] = next;
+    };
+    const go = (from: number, to: number, k1: readonly number[]): number[] => {
+      const x = xs[from]!;
+      ds[from] = tops(k1);
+      const next = guarded(x, () => dopriStep(f, x, ys[from]!, xs[to]! - x, k1));
+      if (!next.y.every(Number.isFinite) || !next.k7.every(Number.isFinite)) singular(x);
+      ys[to] = next.y;
+      return next.k7;
     };
     ys[left] = [...start];
-    for (let i = left; i < steps; i++) go(i, i + 1);
-    ds[steps] = f(xs[steps]!, ys[steps]!).top;
-    for (let i = left; i > 0; i--) go(i, i - 1);
-    if (left > 0) ds[0] = f(xs[0]!, ys[0]!).top;
+    let k = guarded(xs[left]!, () => f(xs[left]!, start));
+    const atOrigin = k;
+    for (let i = left; i < steps; i++) k = go(i, i + 1, k);
+    ds[steps] = tops(k);
+    k = atOrigin;
+    for (let i = left; i > 0; i--) k = go(i, i - 1, k);
+    ds[0] = tops(k);
     return { xs, ys, ds, left };
   };
 
+  /** The step of a grid that holds x. */
   const locate = (grid: Grid, x: number): number => {
-    const steps = grid.xs.length - 1;
-    const found = x < origin ? Math.floor(((x - a) / (origin - a)) * grid.left) : grid.left === steps ? steps - 1 : grid.left + Math.floor(((x - origin) / (b - origin)) * (steps - grid.left));
-    return Math.min(steps - 1, Math.max(0, found));
+    let [lo, hi] = [0, grid.xs.length - 1];
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (grid.xs[mid]! <= x) lo = mid;
+      else hi = mid;
+    }
+    return Math.min(lo, grid.xs.length - 2);
   };
   /** The k-th derivative of a curve at x: cubic Hermite between the grid points, the highest one linear. */
   const at = (grid: Grid, curve: Curve, c: number, k: number, x: number): number => {
@@ -249,15 +268,15 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
   for (const c of conditions) if (c.order < c.curve.order && Math.abs(c.at - origin) <= 1e-12 * (b - a)) startState[c.curve.first + c.order] = c.value;
   const startValues = [...startState, ...guesses.map((g) => g.si)];
 
-  const residuals = (steps: number, values: readonly number[]) => {
-    const grid = integrate(steps, values.slice(0, size), values.slice(size));
+  const residuals = (mesh: Grid, values: readonly number[]) => {
+    const grid = integrate(mesh, values.slice(0, size), values.slice(size));
     return { grid, r: conditions.map((c) => at(grid, c.curve, curves.indexOf(c.curve), c.order, c.at) - c.value) };
   };
 
-  const solveOn = (steps: number, from: readonly number[]): { grid: Grid; values: number[] } => {
-    if (direct) return { grid: integrate(steps, from.slice(0, size), []), values: [...from] };
+  /** Newton's method on the conditions, on one grid: the open values at the start and the numbers sought. */
+  const solveOn = (mesh: Grid, from: readonly number[]): { grid: Grid; values: number[] } => {
     let values = [...from];
-    let current = residuals(steps, values);
+    let current = residuals(mesh, values);
     const scales = conditions.map((c) => {
       const curve = c.curve;
       let big = Math.abs(c.value);
@@ -272,7 +291,7 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
         const step = 1e-4 * Math.max(Math.abs(p), Math.abs(startValues[j]!) * 1e-2, 1e-6);
         const moved = [...values];
         moved[j] = p + step;
-        return residuals(steps, moved).r.map((v, i) => (v - before[i]!) / step);
+        return residuals(mesh, moved).r.map((v, i) => (v - before[i]!) / step);
       });
       const matrix = before.map((_, i) => values.map((__, j) => columns[j]![i]!));
       const delta = solveLinear(matrix, before.map((v) => -v));
@@ -286,7 +305,7 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
       for (;;) {
         const trial = values.map((v, j) => v + damping * delta[j]!);
         try {
-          const next = residuals(steps, trial);
+          const next = residuals(mesh, trial);
           if (damping < 1 / 64 || norm(next.r) < norm(before) * 1.5 || iteration === 0) {
             values = trial;
             current = next;
@@ -302,38 +321,16 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
     return fail('E-SOLVE-NO-CONVERGENCE', statement.span, {});
   };
 
-  // No value on the way: tried on finer grids, and on the finest one told apart as the single equation does (ode.ts):
-  // a stiff system (Robertson's kinetics) goes on where the method could not; at a pole the curves themselves end.
-  let steps = ODE_STEPS;
+  // Conditions at one point: the curves directly. Otherwise Newton's method twice: on the grid the error control picks
+  // for the first values, then on the one it picks for the values found.
+  const startGrid = (values: readonly number[]) => adaptive(values.slice(0, size), values.slice(size));
   let solved: { grid: Grid; values: number[] };
-  for (;;) {
-    try {
-      solved = solveOn(steps, startValues);
-      break;
-    } catch (err) {
-      if (!(err instanceof CalcError) || err.diagnostic.code !== 'E-ODE-SINGULAR') throw err;
-      if (steps * 2 > MAX_STEPS) {
-        const grid = failedGrid;
-        const parameterValues = startValues.slice(size);
-        const stiff = grid ? firstStiffPoint(grid, origin, (x, y) => integrateSlope(x, y, parameterValues)) : undefined;
-        if (stiff !== undefined) fail('E-ODE-STIFF', statement.span, { name: first, at: where(stiff), steps });
-        throw err;
-      }
-      steps *= 2;
-    }
+  if (direct) solved = { grid: startGrid(startValues), values: [...startValues] };
+  else {
+    const coarse = solveOn(startGrid(startValues), startValues);
+    solved = solveOn(startGrid(coarse.values), coarse.values);
   }
-  // Twice as many steps until the curves no longer change.
-  let difference = Infinity;
-  while (steps < MAX_STEPS && difference > TOLERANCE) {
-    const finer = solveOn(steps * 2, solved.values);
-    const change = gridChange(solved.grid, finer.grid, size);
-    const slowly = change > difference / 8;
-    difference = change;
-    solved = finer;
-    steps *= 2;
-    if (slowly && difference <= ACCEPTABLE) break;
-  }
-  if (difference > ACCEPTABLE) ctx.warnings.push(diagnostic('W-ODE-ACCURACY', statement.span, { name: first, steps }));
+  const steps = solved.grid.xs.length - 1;
 
   const values = new Map<string, Value>();
   const grid = solved.grid;
@@ -366,16 +363,6 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
   return { values, info: { order: Math.max(...curves.map((c) => c.order)), low, high, steps } };
 }
 
-/** How far the curves moved when the steps were doubled, each state against its own largest value. */
-function gridChange(coarse: Grid, fine: Grid, size: number): number {
-  let worst = 0;
-  for (let k = 0; k < size; k++) {
-    let big = Number.MIN_VALUE;
-    for (const y of fine.ys) big = Math.max(big, Math.abs(y[k]!));
-    coarse.ys.forEach((y, i) => (worst = Math.max(worst, Math.abs(y[k]! - fine.ys[2 * i]![k]!) / big)));
-  }
-  return worst;
-}
 
 function solveLinear(matrix: readonly (readonly number[])[], rhs: readonly number[]): number[] | undefined {
   const n = rhs.length;

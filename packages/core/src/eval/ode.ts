@@ -9,17 +9,17 @@
  * conditions on the function or its derivatives anywhere in the interval
  * (a support: w = 0; a fixed end: w = 0 and w′ = 0). The equation is solved
  * for its highest derivative (it is taken as linear in it), then integrated
- * with Runge–Kutta of the 4th order. Conditions all at one point give the
+ * with Dormand–Prince 5(4) in steps of controlled error (odeAdaptive.ts),
+ * none longer than 1/200 of the interval. Conditions all at one point give the
  * curve directly, going out from that point both ways; otherwise the values
  * at the start that the conditions leave open are found by shooting: Newton's
  * method on the conditions, which for a linear equation (a beam) is exact in
- * one step. The grid is uniform, its steps doubled until the curve no longer
- * changes; what does not settle comes with a warning.
+ * one step, on the points the error control picked.
  * The result is a function: w(x) and its derivatives w′(x), w″(x) … between
  * the grid points by cubic Hermite interpolation.
  */
 
-import { CalcError, diagnostic, fail, type Span } from '../diagnostics.js';
+import { CalcError, fail, type Span } from '../diagnostics.js';
 import type { Equation, Expr, Statement } from '../lang/ast.js';
 import { divideDims, multiplyDims, powerDim, sameDim, type Dimension } from '../units/dimension.js';
 import { baseUnitSymbol, toDisplay } from '../units/display.js';
@@ -27,19 +27,13 @@ import { quantity, type FunctionValue, type Quantity, type Value } from '../valu
 import { asQuantity } from './coerce.js';
 import type { EvalContext } from './evaluator.js';
 import { withBareZero } from './zero.js';
-import { eigenvalues, type C } from '../functions/general.js';
+import { adaptivePath, dopriStep, MAX_ADAPTIVE_STEPS, OdeStop, stiffAlong, type Path } from './odeAdaptive.js';
 
 type SolveStatement = Extract<Statement, { kind: 'solve' }>;
 type Evaluate = (expr: Expr, ctx: EvalContext) => Value;
 
-/** Steps of the first grid; doubled until the curve no longer changes (see the end of solveOde). */
+/** The interval over the longest step: no step is longer than the uniform grid of 200 steps used before. */
 export const ODE_STEPS = 200;
-const MAX_ODE_STEPS = 3200;
-/** How far the classical Runge–Kutta method stays stable along the negative real axis: h·|λ| ≤ 2.785. */
-const RK4_STABILITY = 2.78;
-/** The change of a curve at which the doubling stops, and the largest one a result stands without a warning. */
-const ODE_TOLERANCE = 1e-6;
-const ODE_ACCEPTABLE = 1e-4;
 const MAX_NEWTON = 25;
 /** What says that the curve reached a point without a value. */
 const UNDEFINED_ON_THE_WAY: ReadonlySet<string> = new Set(['E-DIV-ZERO', 'E-DOMAIN', 'E-NOT-FINITE']);
@@ -185,64 +179,94 @@ export function solveOde(statement: SolveStatement, ctx: EvalContext, evaluate: 
   // that point both ways. Otherwise (w(0) and w(L)) it goes from the start, the open values found by shooting.
   const atOnePoint = new Set(conditions.map((c) => c.order)).size === n && conditions.every((c) => c.order < n && Math.abs(c.at - conditions[0]!.at) <= 1e-12 * (b - a));
   const origin = atOnePoint ? Math.min(b, Math.max(a, conditions[0]!.at)) : a;
-  // Points of the coarsest grid before the origin; every finer grid holds the coarser one's points.
-  const before = origin <= a ? 0 : origin >= b ? ODE_STEPS : Math.min(ODE_STEPS - 1, Math.max(1, Math.round((ODE_STEPS * (origin - a)) / (b - a))));
+  // No step longer than the uniform grid of before: the curve between the points is interpolated from them.
+  const hmax = (b - a) / ODE_STEPS;
 
   const where = (x: number): string => {
     const shown = toDisplay(quantity(x, dimX, low.hint ? { hint: low.hint } : {}), ctx.registry);
     return `${variable} = ${Number(shown.value.toPrecision(4))}${shown.unit ? ` ${shown.unit}` : ''}`;
   };
-  /** Where the last integration found no value: the step it began at; and the grid it was on. */
-  let failedAt = origin;
-  let failedGrid: { xs: readonly number[]; ys: readonly (number[] | undefined)[] } | undefined;
-  /** The state along a grid from the values at the origin; with each point its highest derivative. */
-  const integrate = (steps: number, values: readonly number[]): Grid => {
-    const left = before * (steps / ODE_STEPS);
-    const xs = Array.from({ length: steps + 1 }, (_, i) => (i <= left ? (left === 0 ? a : a + ((origin - a) * i) / left) : origin + ((b - origin) * (i - left)) / (steps - left)));
+  const f = (x: number, y: readonly number[]): number[] => [...y.slice(1), highest(x, y)];
+  const undefinedHere = (err: unknown) => err instanceof CalcError && UNDEFINED_ON_THE_WAY.has(err.diagnostic.code);
+  const singular = (x: number): never => fail('E-ODE-SINGULAR', equation.span, { name, at: where(x) });
+  /** The slope at a point of a fixed grid; a point without a value says where, not only what. */
+  const slopeAt = (x: number, y: readonly number[]): number[] => {
+    try {
+      return f(x, y);
+    } catch (err) {
+      if (undefinedHere(err)) singular(x);
+      throw err;
+    }
+  };
+
+  /** Steps tried for one curve, both ways from the origin. */
+  const budget = { used: 0 };
+  /** The curve from the values at the origin in steps of controlled error: the grid of points it picks. */
+  const adaptive = (values: readonly number[]): Grid => {
+    factors.clear();
+    reuse = false;
+    mismatch = false;
+    budget.used = 0;
+    const run = (to: number): Path => {
+      try {
+        return adaptivePath(f, origin, values, to, hmax, budget, undefinedHere);
+      } catch (err) {
+        if (!(err instanceof OdeStop)) throw err;
+        // The steps shrank to nothing: the solution ends there (a pole, √h at h = 0, a division by zero).
+        if (err.reason === 'undefined') singular(err.x);
+        // No steps left: held short by stability (stiff), or a curve swinging faster than any step can follow.
+        const stiff = stiffAlong(err.path, f);
+        if (stiff !== undefined) fail('E-ODE-STIFF', equation.span, { name, at: where(stiff), steps: MAX_ADAPTIVE_STEPS });
+        return fail('E-ODE-STEPS', equation.span, { name, at: where(err.x), steps: MAX_ADAPTIVE_STEPS });
+      }
+    };
+    const forward = origin < b ? run(b) : undefined;
+    const backward = origin > a ? run(a) : undefined;
+    const start = (forward ?? backward)!;
+    const xs = [...(backward ? backward.xs.slice(1).reverse() : []), origin, ...(forward ? forward.xs.slice(1) : [])];
+    const ys = [...(backward ? backward.ys.slice(1).reverse() : []), [...values], ...(forward ? forward.ys.slice(1) : [])];
+    const ks = [...(backward ? backward.ks.slice(1).reverse() : []), start.ks[0]!, ...(forward ? forward.ks.slice(1) : [])];
+    return { left: backward ? backward.xs.length - 1 : 0, xs, ys, ds: ks.map((k) => k[n - 1]!) };
+  };
+  /** The curve along the points of a grid given (the shooting needs the same points for every trial). */
+  const integrate = (mesh: Grid, values: readonly number[]): Grid => {
+    const { xs, left } = mesh;
+    const steps = xs.length - 1;
     const ys = new Array<number[]>(steps + 1);
     const ds = new Array<number>(steps + 1);
-    failedGrid = { xs, ys };
-    const f = (x: number, y: readonly number[]): number[] => [...y.slice(1), highest(x, y)];
-    /** Runs f where the curve has reached: a point without a value says where, not only what. */
-    const along = <T>(x: number, run: () => T): T => {
+    ys[left] = [...values];
+    const go = (from: number, to: number, k1: readonly number[]): number[] => {
+      const x = xs[from]!;
+      ds[from] = k1[n - 1]!;
+      let next: { y: number[]; k7: number[] };
       try {
-        return run();
+        next = dopriStep(f, x, ys[from]!, xs[to]! - x, k1);
       } catch (err) {
-        if (err instanceof CalcError && UNDEFINED_ON_THE_WAY.has(err.diagnostic.code)) {
-          failedAt = x;
-          fail('E-ODE-SINGULAR', equation.span, { name, at: where(x) });
-        }
+        if (undefinedHere(err)) singular(x);
         throw err;
       }
+      if (!next.y.every(Number.isFinite) || !next.k7.every(Number.isFinite)) singular(x);
+      ys[to] = next.y;
+      return next.k7;
     };
-    const go = (from: number, to: number) => {
-      const [x, y, h] = [xs[from]!, ys[from]!, xs[to]! - xs[from]!];
-      const next = along(x, () => {
-        const k1 = f(x, y);
-        ds[from] = k1[n - 1]!;
-        const k2 = f(x + h / 2, y.map((v, j) => v + (h / 2) * k1[j]!));
-        const k3 = f(x + h / 2, y.map((v, j) => v + (h / 2) * k2[j]!));
-        const k4 = f(x + h, y.map((v, j) => v + h * k3[j]!));
-        return y.map((v, j) => v + (h / 6) * (k1[j]! + 2 * k2[j]! + 2 * k3[j]! + k4[j]!));
-      });
-      if (!next.every(Number.isFinite)) {
-        failedAt = x;
-        fail('E-ODE-SINGULAR', equation.span, { name, at: where(x) });
-      }
-      ys[to] = next;
-    };
-    ys[left] = [...values];
-    for (let i = left; i < steps; i++) go(i, i + 1);
-    ds[steps] = along(xs[steps]!, () => highest(xs[steps]!, ys[steps]!));
-    for (let i = left; i > 0; i--) go(i, i - 1);
-    if (left > 0) ds[0] = along(xs[0]!, () => highest(xs[0]!, ys[0]!));
+    let k = slopeAt(xs[left]!, values);
+    const atOrigin = k;
+    for (let i = left; i < steps; i++) k = go(i, i + 1, k);
+    ds[steps] = k[n - 1]!;
+    k = atOrigin;
+    for (let i = left; i > 0; i--) k = go(i, i - 1, k);
+    ds[0] = k[n - 1]!;
     return { left, xs, ys, ds };
   };
   /** The step of a grid that holds x. */
   const locate = (grid: Grid, x: number): number => {
-    const steps = grid.xs.length - 1;
-    const found = x < origin ? Math.floor(((x - a) / (origin - a)) * grid.left) : grid.left === steps ? steps - 1 : grid.left + Math.floor(((x - origin) / (b - origin)) * (steps - grid.left));
-    return Math.min(steps - 1, Math.max(0, found));
+    let [lo, hi] = [0, grid.xs.length - 1];
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (grid.xs[mid]! <= x) lo = mid;
+      else hi = mid;
+    }
+    return Math.min(lo, grid.xs.length - 2);
   };
   /** The k-th derivative at x between the grid points: cubic Hermite from it and the next one. */
   const sample = (grid: Grid, k: number, x: number): number => {
@@ -264,12 +288,12 @@ export function solveOde(statement: SolveStatement, ctx: EvalContext, evaluate: 
   };
 
   /** Shooting on one grid: the values at the start that make every condition hold. */
-  const shoot = (steps: number, from: readonly number[], known?: number[][]): Solved => {
+  const shoot = (mesh: Grid, from: readonly number[], known?: number[][]): Solved => {
     factors.clear();
     reuse = false;
     mismatch = false;
     const residuals = (values: readonly number[]) => {
-      const grid = integrate(steps, values);
+      const grid = integrate(mesh, values);
       return { grid, r: conditions.map((c) => derivativeAt(grid, c.order, c.at) - c.value) };
     };
     let values = [...from];
@@ -308,13 +332,15 @@ export function solveOde(statement: SolveStatement, ctx: EvalContext, evaluate: 
     }
     return { grid: current.grid, values, ...(sensitivity ? { sensitivity } : {}) };
   };
-  /** One grid: from the conditions directly when they say all at one point, else by shooting. */
-  const solveOn = (steps: number, from: readonly number[], known?: number[][]): Solved => {
-    if (!atOnePoint) return shoot(steps, from, known);
-    factors.clear();
-    reuse = false;
-    mismatch = false;
-    return { grid: integrate(steps, from), values: [...from] };
+  /**
+   * The curve: from the conditions directly when they say all at one point. Otherwise shooting twice: on the grid the
+   * error control picks for the first values, then on the one it picks for the values found (a beam: the same).
+   */
+  const solveOn = (from: readonly number[]): Solved => {
+    const first = adaptive(from);
+    if (atOnePoint) return { grid: first, values: [...from] };
+    const coarse = shoot(first, from);
+    return shoot(adaptive(coarse.values), coarse.values, coarse.sensitivity);
   };
 
   // Where to begin: what the conditions say at the origin; a slope from two values of the function (w(0), w(L));
@@ -329,62 +355,18 @@ export function solveOde(statement: SolveStatement, ctx: EvalContext, evaluate: 
   }
   const across = conditions.find((c) => c.order === 0 && Math.abs(c.at - origin) > 1e-12 * (b - a));
   if (n > 1 && across && !open.includes(0) && open.includes(1)) first[1] = (across.value - first[0]!) / (across.at - origin);
-  /**
-   * The first point of the last grid tried where the equation is stiff: a mode that dies away faster than the step
-   * can follow, h·|Re λ| past the stability of Runge–Kutta (2.78) for an eigenvalue λ < 0 of ∂f/∂y. A pole
-   * (y′ = y², λ = 2y > 0) is none: there the solution grows, it does not die away.
-   */
-  const stiffPoint = (): number | undefined => {
-    if (!failedGrid) return undefined;
-    reuse = false;
-    return firstStiffPoint(failedGrid, origin, (x, y) => [...y.slice(1), highest(x, y)]);
-  };
-  const solveFirst = (steps: number): Solved => {
+  const solveFirst = (): Solved => {
     for (const factor of [0, 1, -1, 0.1, -0.1, 10]) {
       try {
-        return solveOn(steps, first.map((v, k) => (factor !== 0 && open.includes(k) ? v + factor : v)));
+        return solveOn(first.map((v, k) => (factor !== 0 && open.includes(k) ? v + factor : v)));
       } catch (err) {
         if (!(err instanceof CalcError) || err.diagnostic.code !== 'E-ODE-SINGULAR' || open.length === 0) throw err;
       }
     }
-    return solveOn(steps, first.map((v, k) => (open.includes(k) ? v - 10 : v)));
+    return solveOn(first.map((v, k) => (open.includes(k) ? v - 10 : v)));
   };
-  // A curve without a value on the way: on a finer grid too, or only on this one? Where the place moves away with
-  // smaller steps (Van der Pol with μ = 10), the steps were too long for the equation, which is stiff: the curve
-  // goes on, the method did not. Where it stays (y′ = y² at its pole), the solution itself ends there.
-  let solved: Solved | undefined;
-  let steps = ODE_STEPS;
-  for (;;) {
-    try {
-      solved = solveFirst(steps);
-      break;
-    } catch (err) {
-      if (!(err instanceof CalcError) || err.diagnostic.code !== 'E-ODE-SINGULAR') throw err;
-      if (steps * 2 > MAX_ODE_STEPS) {
-        const stiff = stiffPoint();
-        if (stiff !== undefined) fail('E-ODE-STIFF', equation.span, { name, at: where(stiff), steps });
-        throw err;
-      }
-      steps *= 2;
-    }
-  }
-
-  // Twice as many steps until the curve no longer changes: a fast oscillation or a narrow load shows itself so.
-  let { grid, values: reached, sensitivity } = solved;
-  let difference = Infinity;
-  while (steps < MAX_ODE_STEPS && difference > ODE_TOLERANCE) {
-    const finer = solveOn(steps * 2, reached, sensitivity);
-    const change = gridDifference(grid, finer.grid, n, Math.abs(b - a));
-    // Good enough for what is shown and settling slowly (a jump in the load): more steps would only cost time.
-    const slowly = change > difference / 8;
-    difference = change;
-    grid = finer.grid;
-    reached = finer.values;
-    sensitivity = finer.sensitivity ?? sensitivity;
-    steps *= 2;
-    if (slowly && difference <= ODE_ACCEPTABLE) break;
-  }
-  if (difference > ODE_ACCEPTABLE) ctx.warnings.push(diagnostic('W-ODE-ACCURACY', equation.span, { name, steps }));
+  const { grid } = solveFirst();
+  const steps = grid.xs.length - 1;
   const inside = (q: Value, span: Span): number => {
     const x = asQuantity(q, span);
     if (!sameDim(x.dim, dimX)) fail('E-UNIT-MISMATCH', span, { operator: '(', left: baseUnitSymbol(x.dim), right: baseUnitSymbol(dimX) });
@@ -407,81 +389,6 @@ export function solveOde(statement: SolveStatement, ctx: EvalContext, evaluate: 
   return { fn, info: { order: n, low, high, steps } };
 }
 
-/**
- * The first point of a grid, from its origin outwards, where the equation is stiff: a mode that dies away faster than
- * the step can follow, h·|Re λ| past the stability of Runge–Kutta (2.78) for an eigenvalue λ < 0 of ∂f/∂y. A pole
- * (y′ = y², λ = 2y > 0) is none: there the solution grows, it does not die away. Points the integration has not
- * reached are left out; one where the equation has no value tells nothing.
- */
-export function firstStiffPoint(grid: { readonly xs: readonly number[]; readonly ys: readonly (readonly number[] | undefined)[] }, origin: number, f: (x: number, y: readonly number[]) => number[]): number | undefined {
-  const last = grid.xs.length - 1;
-  const h = Math.abs(grid.xs[last]! - grid.xs[0]!) / last;
-  /** The fastest mode that dies away at (x, y), as a rate; 0 where none does or the equation has no value there. */
-  const decay = (x: number, y: readonly number[]): number => {
-    try {
-      const f0 = f(x, y);
-      // A small part of a state beside a large one (B ≈ 1e-5 beside A ≈ 1 in Robertson's kinetics) moves by a share
-      // of the whole state, not of itself alone.
-      const size = Math.max(...y.map(Math.abs)) || 1;
-      const columns = y.map((_, j) => {
-        const dy = 1e-7 * Math.max(Math.abs(y[j]!), 1e-3 * size);
-        const moved = f(x, y.map((v, k) => (k === j ? v + dy : v)));
-        return moved.map((v, r) => (v - f0[r]!) / dy);
-      });
-      const values = eigenvalues(y.map((_, r) => y.map((__, j): C => [columns[j]![r]!, 0])));
-      return Math.max(0, ...(values ?? []).filter(([re]) => Number.isFinite(re)).map(([re]) => -re));
-    } catch {
-      return 0;
-    }
-  };
-  const reached = Array.from({ length: last + 1 }, (_, i) => i)
-    .filter((i) => grid.ys[i]?.every(Number.isFinite))
-    .sort((i, j) => Math.abs(grid.xs[i]! - origin) - Math.abs(grid.xs[j]! - origin));
-  // A fast rate is stiffness only where the equation holds beyond it: the level of an emptying tank (h′ = −k·√h) has a
-  // rate without bound as h → 0, and one step of the grid on takes h below 0, where √h has no value. There the
-  // solution ends (it stops being smooth), and that is said instead (Strata, batch 2). Stiff equations (Robertson,
-  // Van der Pol, Oregonator) have a value everywhere, however far a step throws the state.
-  const goesOn = (x0: number, y0: readonly number[]): boolean => {
-    try {
-      const slope = f(x0, y0);
-      const direction = x0 >= origin ? 1 : -1;
-      f(x0 + direction * h, y0.map((v, j) => v + direction * h * slope[j]!));
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  for (const i of reached) if (h * decay(grid.xs[i]!, grid.ys[i]!) > RK4_STABILITY) return goesOn(grid.xs[i]!, grid.ys[i]!) ? grid.xs[i]! : undefined;
-  // Stiff only within the step that failed (Robertson: B = 0 at the start, a rate of 2000/s after a millisecond): that
-  // step followed on the curve itself, in steps short enough for each rate met on the way.
-  // The points just before it may already be swinging (values of the method, not of the curve): the way is followed
-  // from a little further back, at most 50 steps, up to the end of the failed step.
-  const farthest = reached.at(-1);
-  if (farthest === undefined) return undefined;
-  const direction = grid.xs[farthest]! >= origin && farthest < last ? 1 : -1;
-  const back = reached[Math.max(0, reached.length - 51)]!;
-  let [x, y] = [grid.xs[back]!, [...grid.ys[back]!]];
-  const end = grid.xs[farthest]! + direction * h;
-  for (let n = 0; n < 20000 && direction * (end - x) > 1e-12 * h; n++) {
-    const rate = decay(x, y);
-    if (h * rate > RK4_STABILITY) return goesOn(x, y) ? x : undefined;
-    const step = direction * Math.min(direction * (end - x), h / 16, rate > 0 ? 0.5 / rate : h);
-    try {
-      const k1 = f(x, y);
-      const k2 = f(x + step / 2, y.map((v, j) => v + (step / 2) * k1[j]!));
-      const k3 = f(x + step / 2, y.map((v, j) => v + (step / 2) * k2[j]!));
-      const k4 = f(x + step, y.map((v, j) => v + step * k3[j]!));
-      y = y.map((v, j) => v + (step / 6) * (k1[j]! + 2 * k2[j]! + 2 * k3[j]! + k4[j]!));
-    } catch {
-      return undefined;
-    }
-    // The curve itself ends here (a pole): no stiffness to speak of.
-    if (!y.every(Number.isFinite)) return undefined;
-    x += step;
-  }
-  return undefined;
-}
-
 /** J[i][j] = ∂r_i/∂p_j: how each condition answers to each value at the start. */
 function sensitivities(values: readonly number[], at: readonly number[], residuals: (values: readonly number[]) => { r: number[] }): number[][] {
   const columns = values.map((p, j) => {
@@ -491,24 +398,6 @@ function sensitivities(values: readonly number[], at: readonly number[], residua
     return residuals(moved).r.map((v, i) => (v - at[i]!) / step);
   });
   return at.map((_, i) => values.map((__, j) => columns[j]![i]!));
-}
-
-/**
- * How far a curve moved when the steps were doubled: the largest change at the points of the coarser grid, of the
- * function and its lower derivatives, each against its own largest value (a derivative that stays near zero
- * against the function over the length of the interval, or its rounding would count).
- */
-function gridDifference(coarse: Grid, fine: Grid, n: number, length: number): number {
-  const largest = (k: number) => fine.ys.reduce((most, y) => Math.max(most, Math.abs(y[k]!)), 0);
-  const function0 = largest(0);
-  let worst = 0;
-  for (let k = 0; k < n; k++) {
-    const scale = largest(k) + 1e-9 * (function0 / length ** k) + Number.MIN_VALUE;
-    coarse.ys.forEach((y, i) => {
-      worst = Math.max(worst, Math.abs(y[k]! - fine.ys[2 * i]![k]!) / scale);
-    });
-  }
-  return worst;
 }
 
 /** Gaussian elimination with partial pivoting; undefined when the matrix is singular. */

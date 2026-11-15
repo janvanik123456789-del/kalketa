@@ -15,7 +15,7 @@ describe('the report of the command line', () => {
 
   it('says how a differential equation was solved', () => {
     const text = report('solve w(x): w″ == 1/m in 0 m .. 2 m\n    w(0 m) == 0 m\n    w(2 m) == 0 m');
-    expect(text).toMatch(/w\(x\) ⇒ numerické řešení \(Runge–Kutta, \d+ kroků\)/);
+    expect(text).toMatch(/w\(x\) ⇒ numerické řešení \(Runge–Kutta s řízeným krokem, \d+ kroků\)/);
   });
 });
 

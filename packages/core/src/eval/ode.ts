@@ -19,7 +19,7 @@
  * the grid points by cubic Hermite interpolation.
  */
 
-import { CalcError, fail, type Span } from '../diagnostics.js';
+import { CalcError, diagnostic, fail, type Span } from '../diagnostics.js';
 import type { Equation, Expr, Statement } from '../lang/ast.js';
 import { divideDims, multiplyDims, powerDim, sameDim, type Dimension } from '../units/dimension.js';
 import { baseUnitSymbol, toDisplay } from '../units/display.js';
@@ -27,7 +27,7 @@ import { quantity, type FunctionValue, type Quantity, type Value } from '../valu
 import { asQuantity } from './coerce.js';
 import type { EvalContext } from './evaluator.js';
 import { withBareZero } from './zero.js';
-import { adaptivePath, MAX_ADAPTIVE_STEPS, OdeStop, stepAlong, type Path } from './odeAdaptive.js';
+import { adaptivePath, MAX_ADAPTIVE_STEPS, OdeStop, smallAtEnd, stepAlong, type Path } from './odeAdaptive.js';
 
 type SolveStatement = Extract<Statement, { kind: 'solve' }>;
 type Evaluate = (expr: Expr, ctx: EvalContext) => Value;
@@ -398,6 +398,8 @@ export function solveOde(statement: SolveStatement, ctx: EvalContext, evaluate: 
       return quantity(derivativeAt(grid, order, inside(arg, span)), dimOf(order));
     },
   };
+  // A curve that has died away far below what it was solved to: its last digits are the solver's.
+  if (smallAtEnd(grid.xs, grid.ys, [0], grid.implicit).length > 0) ctx.warnings.push(diagnostic('W-ODE-SMALL', equation.span, { name }));
   return { fn, info: { order: n, low, high, steps } };
 }
 

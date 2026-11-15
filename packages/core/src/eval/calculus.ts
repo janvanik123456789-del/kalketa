@@ -321,6 +321,57 @@ function doubleExponential(g: (x: number) => number, a: number, b: number): numb
   return undefined;
 }
 
+/**
+ * f next to an end as C·d^p, d the distance from it (an algebraic singularity: 1/√x, x^−0.999 at 0): p and C from f at
+ * 10⁻⁸, 10⁻¹⁰ and 10⁻¹² of the interval from the end, when the two exponents they give agree. Undefined where f is
+ * no clean power there (it has no value, changes sign, or does not grow towards the end).
+ */
+function powerAtEnd(g: (x: number) => number, end: number, toward: 1 | -1, length: number): { p: number; c: number; near: number } | undefined {
+  // The distance of each point as the numbers have it (1 − 10⁻¹² is 1.0000889·10⁻¹² from 1): exact, being a difference
+  // of two numbers close to each other, and what f itself works with.
+  const xs = [1e-8, 1e-10, 1e-12].map((r) => end + toward * r * length);
+  const distances = xs.map((x) => Math.abs(x - end));
+  let values: number[];
+  try {
+    values = xs.map((x) => g(x));
+  } catch {
+    return undefined;
+  }
+  if (!values.every((v) => Number.isFinite(v) && v !== 0) || !values.every((v) => Math.sign(v) === Math.sign(values[0]!))) return undefined;
+  const exponent = (i: number) => Math.log(Math.abs(values[i + 1]!) / Math.abs(values[i]!)) / Math.log(distances[i + 1]! / distances[i]!);
+  const [p1, p2] = [exponent(0), exponent(1)];
+  if (!(p2 < -1e-6) || Math.abs(p1 - p2) > 1e-6 * Math.max(1, Math.abs(p2))) return undefined;
+  return { p: p2, c: values[2]! / distances[2]! ** p2, near: distances[2]! };
+}
+
+/**
+ * The integral with each end that is a power singularity taken apart: from the end to 10⁻¹² of the interval exactly,
+ * C·d^(p+1)/(p+1), the rest by `rule` in decades away from the end (each its own accuracy). 'diverges' for p ≤ −1;
+ * undefined where no end is such a singularity, or the rest does not settle.
+ */
+function withPowerEnds(g: (x: number) => number, a: number, b: number, rule: (a: number, b: number) => number | undefined): number | 'diverges' | undefined {
+  const length = b - a;
+  const lowEnd = powerAtEnd(g, a, 1, length);
+  const highEnd = powerAtEnd(g, b, -1, length);
+  if (!lowEnd && !highEnd) return undefined;
+  if ((lowEnd && lowEnd.p <= -1 + 1e-9) || (highEnd && highEnd.p <= -1 + 1e-9)) return 'diverges';
+  const tail = (end: { p: number; c: number; near: number } | undefined) => (end ? (end.c * end.near ** (end.p + 1)) / (end.p + 1) : 0);
+  // Cuts at 10⁻¹², 10⁻¹¹ … 10⁻¹ of the interval from each singular end, and its middle.
+  const cuts = new Set<number>([a + (lowEnd ? lowEnd.near : 0), b - (highEnd ? highEnd.near : 0), a + length / 2]);
+  for (let k = 1; k <= 11; k++) {
+    if (lowEnd) cuts.add(a + lowEnd.near * 10 ** k);
+    if (highEnd) cuts.add(b - highEnd.near * 10 ** k);
+  }
+  const points = [...cuts].sort((x, y) => x - y);
+  let total = tail(lowEnd) + tail(highEnd);
+  for (let i = 0; i + 1 < points.length; i++) {
+    const part = rule(points[i]!, points[i + 1]!);
+    if (part === undefined) return undefined;
+    total += part;
+  }
+  return total;
+}
+
 /** ∞ or inf as a bound of an integral: 1 for ∞, -1 for -∞, else 0. */
 function infinityIn(e: Expr): number {
   if (e.kind === 'variable' && (e.name === '∞' || e.name === 'inf')) return 1;
@@ -441,8 +492,9 @@ function integralOfPart(call: CallExpr, ctx: EvalContext, evaluate: Evaluate, pa
   // Relative to the result, or to ∫|f| where the parts cancel out (QUADPACK): a result near zero needs no
   // more digits than the values it is made of have.
   const tolerance = Math.max(INTEGRAL_TOLERANCE * Math.max(Math.abs(whole.kronrod), whole.size), 1e-300);
-  const adapt = (a: number, b: number, estimate: { kronrod: number; error: number; size: number }, depth: number): number => {
-    if (estimate.error <= tolerance * Math.abs((b - a) / (high.si - low.si)) || estimate.error === 0) return estimate.kronrod;
+  /** Adaptive bisection of [a, b], against a tolerance of the whole span (`over`, `aim`): the integral, by default. */
+  const adapt = (a: number, b: number, estimate: { kronrod: number; error: number; size: number }, depth: number, over = high.si - low.si, aim = tolerance): number => {
+    if (estimate.error <= aim * Math.abs((b - a) / over) || estimate.error === 0) return estimate.kronrod;
     // A jump of f (a condition switching it) never meets the criterion above, as its error shrinks only with the
     // width: an interval this narrow adds less than the accuracy aimed at, and is not divided further.
     if (Math.abs(b - a) <= JUMP_WIDTH * Math.abs(high.si - low.si) && estimate.error <= 4 * JUMP_WIDTH * whole.size) return estimate.kronrod;
@@ -452,13 +504,24 @@ function integralOfPart(call: CallExpr, ctx: EvalContext, evaluate: Evaluate, pa
       return estimate.kronrod;
     }
     const middle = (a + b) / 2;
-    return adapt(a, middle, rule(a, middle), depth + 1) + adapt(middle, b, rule(middle, b), depth + 1);
+    return adapt(a, middle, rule(a, middle), depth + 1, over, aim) + adapt(middle, b, rule(middle, b), depth + 1, over, aim);
   };
   let value = low.si === high.si ? 0 : adapt(low.si, high.si, whole, 0);
   if (!accurate) {
     // A singularity at an end (1/√x at 0) is beyond this rule, not beyond the integral.
     const atEnds = doubleExponential(g, low.si, high.si);
+    // One so strong that nearly all of the area lies closer to the end than any point can (x^−0.999: 92 % below
+    // 10⁻³⁷): the part next to the end from its power, the rest by the rule.
+    const powered = atEnds === undefined ? withPowerEnds(g, low.si, high.si, (a, b) => {
+      accurate = true;
+      // Each piece to the accuracy of its own value: next to the end a narrow piece holds much of the area.
+      const first = rule(a, b);
+      const part = adapt(a, b, first, 0, b - a, Math.max(INTEGRAL_TOLERANCE * Math.max(Math.abs(first.kronrod), first.size), 1e-300));
+      return accurate ? part : undefined;
+    }) : undefined;
+    if (powered === 'diverges') return fail('E-INTEGRAL-DIVERGES', call.span);
     if (atEnds !== undefined) value = atEnds;
+    else if (powered !== undefined) value = powered;
     else ctx.warnings.push(diagnostic('W-CALCULUS-ACCURACY', call.span, { function: call.name }));
   }
   // A zero far out in the tail (exp(−x²) at x = 500) is what the integral expects there.

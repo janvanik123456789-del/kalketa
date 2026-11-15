@@ -96,9 +96,18 @@ describe('integrals', { timeout: 30_000 }, () => {
     expect(value(r, 'w')).toBeCloseTo(-0.0844109505595739, 3);
   });
 
-  it.fails('x^−0.999 from 0 to 1 is 1000, not 34 called an estimate', () => {
+  it('x^−0.999 from 0 to 1 is 1000, not 34 called an estimate: the part next to the end from its power', () => {
     const r = run('n := integral(x^-0.999, x: 0 .. 1)');
-    expect(Math.abs(value(r, 'n') - 1000) < 1 || errors(r).length > 0).toBe(true);
+    expect(errors(r)).toEqual([]);
+    expect(value(r, 'n')).toBeCloseTo(1000, 6);
+    // At the other end, at both, and times a smooth factor: Σ (−1)ᵏ/((2k)!·(2k + 0.001)) = 999.7603109 for cos x;
+    // 2·1000·2^0.001 = 2001.3867749 for both ends of 0 .. 2.
+    expect(value(run('n := integral((1 - x)^-0.999, x: 0 .. 1)'), 'n') / 1000).toBeCloseTo(1, 7);
+    expect(value(run('n := integral(x^-0.999·cos(x), x: 0 .. 1)'), 'n') / 999.7603109).toBeCloseTo(1, 8);
+    expect(value(run('n := integral(x^-0.999 + (2 - x)^-0.999, x: 0 .. 2)'), 'n') / 2001.3867749).toBeCloseTo(1, 7);
+    // x^−1 and stronger have no value: said so.
+    expect(errors(run('n := integral(x^-1, x: 0 .. 1)'))).toEqual(['E-INTEGRAL-DIVERGES']);
+    expect(errors(run('n := integral(x^-1.2, x: 0 .. 1)'))).toEqual(['E-INTEGRAL-DIVERGES']);
   });
 
   it.fails('a narrow peak is not missed (√π·10⁻⁴ = 1.77245385090552e-4)', () => {
@@ -108,23 +117,30 @@ describe('integrals', { timeout: 30_000 }, () => {
 });
 
 describe('roots', { timeout: 30_000 }, () => {
-  it('Wilkinson’s polynomial, as a product: every root within 1e-2 (largest 7.7e-3 at 14; NumPy roots of the same coefficients: 8e-2)', () => {
+  it('Wilkinson’s polynomial, as a product: its roots 1 … 20 exactly, sharpened on the exact coefficients (NumPy roots of the rounded ones: 8e-2 off)', () => {
     const product = Array.from({ length: 20 }, (_, i) => `(x - ${i + 1})`).join('·');
     const v = run(`w := roots(${product}, x)`).values.get('w');
     const roots = v?.type === 'vector' ? v.items.map((q) => q.si) : [];
     expect(roots).toHaveLength(20);
-    roots.forEach((r, i) => expect(Math.abs(r - (i + 1))).toBeLessThan(1e-2));
+    roots.forEach((r, i) => expect(Math.abs(r - (i + 1))).toBeLessThan(1e-12));
   });
 
   it('a jump of tan x is no root', () => {
     expect(errors(run('solve t: tan(t) == 0 in 1 .. 2'))).toEqual(['E-SOLVE-NO-ROOT']);
   });
 
-  it.fails('a fivefold root (x − 1)⁵ is 1 five times, or its spread is said', () => {
-    const r = run('r := roots((x - 1)^5, x)');
-    const v = r.values.get('r');
-    const spread = v?.type === 'vector' ? Math.max(...v.items.map((q) => Math.hypot(q.si - 1, q.im ?? 0))) : Infinity;
-    expect(spread < 1e-6 || warned(r)).toBe(true);
+  it('a fivefold root (x − 1)⁵ is 1 five times, or its spread is said', () => {
+    const roots = (source: string) => {
+      const v = run(source).values.get('r');
+      return v?.type === 'vector' ? v.items.map((q) => [q.si, q.im ?? 0]) : [];
+    };
+    // Exact coefficients: factors without repeated roots (Yun), each root exactly as often as it repeats.
+    expect(roots('r := roots((x - 1)^5, x)')).toEqual(Array.from({ length: 5 }, () => [1, 0]));
+    expect(roots('r := roots((x - 1)^2·(x + 2)^3, x)')).toEqual([[-2, 0], [-2, 0], [-2, 0], [1, 0], [1, 0]]);
+    // A double root is real, not 1.1 ± 5e-9 j.
+    expect(roots('r := roots((x - 1.1)^2, x)')).toEqual([[1.1, 0], [1.1, 0]]);
+    // Rounded coefficients (√2 has no fraction): the spread is said.
+    expect(run('r := roots((x - sqrt(2))^2, x)').diagnostics.map((d) => d.code)).toEqual(['W-ROOTS-CLOSE']);
   });
 
   it('x^0 is a term of a polynomial', () => {
@@ -229,6 +245,24 @@ describe('ODE beyond stiffness', { timeout: 60_000 }, () => {
     expect(value(r, 'B') / 1.4926184294189893e-13).toBeCloseTo(1, 6);
     expect(value(r, 'C') / 8.232329873728889e-15).toBeCloseTo(1, 6);
     expect(value(r, 'D') / 1.4102951306780004e-13).toBeCloseTo(1, 6);
+  });
+
+  // SciPy 2026-11-15, Radau and LSODA at rtol 1e-12 agreeing; the same as the IVP test set of Bari (Mazzia & Magherini).
+  it('HIRES to t = 321.8122 (u₁ = 7.371312573e-4, u₆ = 6.238968253e-3, u₈ = 2.850001605e-3)', () => {
+    const r = run('solve (u_1(t), u_2(t), u_3(t), u_4(t), u_5(t), u_6(t), u_7(t), u_8(t)): u_1′ == -1.71·u_1 + 0.43·u_2 + 8.32·u_3 + 0.0007, u_2′ == 1.71·u_1 - 8.75·u_2, u_3′ == -10.03·u_3 + 0.43·u_4 + 0.035·u_5, u_4′ == 8.32·u_2 + 1.71·u_3 - 1.12·u_4, u_5′ == -1.745·u_5 + 0.43·u_6 + 0.43·u_7, u_6′ == -280·u_6·u_8 + 0.69·u_4 + 1.71·u_5 - 0.43·u_6 + 0.69·u_7, u_7′ == 280·u_6·u_8 - 1.81·u_7, u_8′ == -280·u_6·u_8 + 1.81·u_7 in 0 .. 321.8122\n    u_1(0) == 1, u_2(0) == 0, u_3(0) == 0, u_4(0) == 0, u_5(0) == 0, u_6(0) == 0, u_7(0) == 0, u_8(0) == 0.0057\nA := u_1(321.8122)\nF := u_6(321.8122)\nH := u_8(321.8122)');
+    expect(r.diagnostics.map((d) => d.code)).toEqual([]);
+    expect(value(r, 'A') / 7.371312573e-4).toBeCloseTo(1, 7);
+    expect(value(r, 'F') / 6.238968253e-3).toBeCloseTo(1, 7);
+    expect(value(r, 'H') / 2.850001605e-3).toBeCloseTo(1, 7);
+  });
+
+  it('Robertson to t = 10¹¹ (A = 2.08334e-8, B = 8.33336e-14, C = 0.99999998): right, or its small values said to have no digits', () => {
+    const r = run(robertson('1e11'));
+    expect(errors(r)).toEqual([]);
+    expect(value(r, 'C')).toBeCloseTo(0.9999999791665, 7);
+    const right = Math.abs(value(r, 'A') / 2.0833401497e-8 - 1) < 1e-3 && Math.abs(value(r, 'B') / 8.33336077e-14 - 1) < 1e-3;
+    const said = r.diagnostics.filter((d) => d.code === 'W-ODE-SMALL').map((d) => d.params['name']);
+    expect(right || (said.includes('a') && said.includes('b'))).toBe(true);
   });
 
   it('the Arenstorf orbit closes after one period (x(T) = 0.994, y(T) = 0), not 0.18 off', () => {

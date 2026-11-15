@@ -16,7 +16,7 @@
  * a beam comes out depends on it.
  */
 
-import { CalcError, fail, type Span } from '../diagnostics.js';
+import { CalcError, diagnostic, fail, type Span } from '../diagnostics.js';
 import type { Expr, Statement } from '../lang/ast.js';
 import { divideDims, multiplyDims, powerDim, sameDim, type Dimension } from '../units/dimension.js';
 import { baseUnitSymbol } from '../units/display.js';
@@ -24,7 +24,7 @@ import { quantity, type FunctionValue, type Quantity, type Value } from '../valu
 import { asQuantity } from './coerce.js';
 import type { EvalContext } from './evaluator.js';
 import { conditionOf, ODE_STEPS, orderIn, primeName, type OdeInfo } from './ode.js';
-import { adaptivePath, MAX_ADAPTIVE_STEPS, OdeStop, stepAlong, type Path } from './odeAdaptive.js';
+import { adaptivePath, MAX_ADAPTIVE_STEPS, OdeStop, smallAtEnd, stepAlong, type Path } from './odeAdaptive.js';
 import { withBareZero } from './zero.js';
 
 type SolveStatement = Extract<Statement, { kind: 'solve' }>;
@@ -381,6 +381,9 @@ export function solveOdeSystem(statement: SolveStatement, ctx: EvalContext, eval
     const guess = guesses[i] as Quantity;
     values.set(name, quantity(solved.values[size + i]!, guess.dim, guess.hint ? { hint: guess.hint } : {}));
   });
+  // Curves that have died away far below what they were solved to (Robertson's A at t = 10¹¹): their last digits are the solver's.
+  const small = smallAtEnd(grid.xs, grid.ys, curves.map((c) => c.first), grid.implicit);
+  for (const j of small) ctx.warnings.push(diagnostic('W-ODE-SMALL', statement.span, { name: curves.find((c) => c.first === j)!.name }));
   return { values, info: { order: Math.max(...curves.map((c) => c.order)), low, high, steps } };
 }
 

@@ -7,4 +7,4 @@
 8 definition I_eps: 1.998
 9 check: true
 10 text: none
-11 definition I_nesmysl: 34.7577  W-CALCULUS-ACCURACY
+11 definition I_nesmysl: error  E-INTEGRAL-DIVERGES

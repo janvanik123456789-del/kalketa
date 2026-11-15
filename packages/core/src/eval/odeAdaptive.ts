@@ -133,8 +133,13 @@ export function stepAlong(f: Slope, x: number, y: readonly number[], h: number, 
     const { y: next, k7 } = dopriStep(f, x, y, h, k1);
     return { y: next, k7 };
   }
+  return implicitStep(f, x, y, h, k1);
+}
+
+/** One step of the method for stiff equations: the new state, its error estimate and the slope there. */
+function implicitStep(f: Slope, x: number, y: readonly number[], h: number, k1: readonly number[]): { y: number[]; error: number[]; k7: number[] } | undefined {
   const step = rosenbrockStep(f, x, y, h, k1);
-  return step ? { y: step.y, k7: f(x + h, step.y) } : undefined;
+  return step && step.y.every(Number.isFinite) ? { ...step, k7: f(x + h, step.y) } : undefined;
 }
 
 /**
@@ -162,7 +167,7 @@ export class OdeStop {
 /** Steps left, at the pace of a stiff stretch, past which the method for stiff equations takes over. */
 const SWITCH_STEPS = 2000;
 /** The relative tolerance of a step of the method for stiff equations (order 4: tighter would cost many steps). */
-const IMPLICIT_RTOL = 1e-8;
+export const IMPLICIT_RTOL = 1e-8;
 
 /**
  * The curve from (x0, y0) to x1 in steps of controlled error, none longer than hmax. `undefinedHere` tells an error of
@@ -187,7 +192,9 @@ export function adaptivePath(f: Slope, x0: number, y0: readonly number[], x1: nu
   if (length === 0) return path;
   // Each component against the largest value it has had: a rate that swings through zero keeps its measure.
   const scale = y0.map(Math.abs);
-  const smallest = 1e-13 * Math.max(length, Math.abs(x0), Math.abs(x1));
+  // The shortest step: a few units of the last digit of x where the curve is (near the start of a long interval
+  // too, Robertson to t = 10¹¹ needs steps of 10⁻⁴ at t = 0), never below 10⁻¹⁸ of the interval.
+  const smallestAt = (at: number) => Math.max(1e2 * Number.EPSILON * Math.abs(at), 1e-18 * length);
   let [x, y] = [x0, [...y0]];
   let h = direction * Math.min(hmax, length);
   /** Steps taken in a row at the shortest length though their error was past the tolerance. */
@@ -200,7 +207,7 @@ export function adaptivePath(f: Slope, x0: number, y0: readonly number[], x1: nu
     if (++budget.used > MAX_ADAPTIVE_STEPS) throw new OdeStop('steps', x, path);
     if (++tried % 500 === 0) {
       const moved = Math.abs(x - checkpoint);
-      if (moved < 1e-9 * length) throw new OdeStop('undefined', x, path);
+      if (moved < 1e-9 * Math.max(Math.abs(x), Math.abs(checkpoint)) + 1e-18 * length) throw new OdeStop('undefined', x, path);
       // Steps held short by stability do not grow again: stiff, the method for it from here on.
       const needed = (Math.abs(x1 - x) / moved) * 500;
       if (!implicit && needed > SWITCH_STEPS && Math.abs(h) * decay(f, x, y) > STIFF_RATIO) implicit = true;
@@ -211,8 +218,7 @@ export function adaptivePath(f: Slope, x0: number, y0: readonly number[], x1: nu
     let cause: unknown;
     try {
       if (implicit) {
-        const step = rosenbrockStep(f, x, y, h, k1);
-        trial = step && step.y.every(Number.isFinite) ? { ...step, k7: f(x + h, step.y) } : undefined;
+        trial = implicitStep(f, x, y, h, k1);
       } else trial = dopriStep(f, x, y, h, k1);
       if (trial && (!trial.y.every(Number.isFinite) || !trial.k7.every(Number.isFinite))) trial = undefined;
     } catch (err) {
@@ -222,7 +228,7 @@ export function adaptivePath(f: Slope, x0: number, y0: readonly number[], x1: nu
     if (!trial) {
       // No value within the step: shorter, until it is no step at all.
       h /= 4;
-      if (Math.abs(h) < smallest) throw new OdeStop('undefined', x, path, cause);
+      if (Math.abs(h) < smallestAt(x)) throw new OdeStop('undefined', x, path, cause);
       continue;
     }
     const rtol = implicit ? IMPLICIT_RTOL : ODE_RTOL;
@@ -237,6 +243,7 @@ export function adaptivePath(f: Slope, x0: number, y0: readonly number[], x1: nu
     const shorter = h * Math.max(0.2, Math.min(0.9, 0.9 * worst ** power));
     // A jump of the right side (a load that starts at a point, a curve rising from zero there) has an error of the order
     // of the step itself: a step as short as can be is taken as it is. Many of them in a row are no jump: the curve ends.
+    const smallest = smallestAt(x);
     const atShortest = worst > 1 && Math.abs(shorter) < smallest;
     if (atShortest && ++forced > 50) throw new OdeStop('undefined', x, path);
     if (worst <= 1 || atShortest) {
@@ -283,4 +290,22 @@ export function decay(f: Slope, x: number, y: readonly number[]): number {
   } catch {
     return 0;
   }
+}
+
+/**
+ * Components of a curve that stay, over the last tenth of the interval, below ten times the error each step was
+ * allowed (relative to the largest value the component had): their digits there are not the solution's, they are
+ * the solver's. Robertson's A at t = 10¹¹ is 2·10⁻⁸ after 1: a value of 4·10⁻⁸ there would be a guess. A curve that
+ * only passes through zero is not held small that long. The indices given are those of the components looked at.
+ */
+export function smallAtEnd(xs: readonly number[], ys: readonly (readonly number[])[], indices: readonly number[], implicit: readonly boolean[]): number[] {
+  const tolerance = implicit.some(Boolean) ? IMPLICIT_RTOL : ODE_RTOL;
+  const end = xs[xs.length - 1]!;
+  const from = end - (end - xs[0]!) / 10;
+  return indices.filter((j) => {
+    const largest = ys.reduce((most, y) => Math.max(most, Math.abs(y[j]!)), 0);
+    if (largest === 0) return false;
+    const limit = 10 * tolerance * largest;
+    return ys.every((y, i) => xs[i]! < from || Math.abs(y[j]!) < limit);
+  });
 }

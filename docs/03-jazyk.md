@@ -307,7 +307,7 @@ S := sum(1/k², k: 1 .. 100)                      ' Σ přes k
 
 - **Proměnná je vlastní** (jako v Calcpadu): `x` uvnitř volání nečte ani nemění `x` listu. Jméno proměnné se pozná, i když zní jako jednotka: v `integral(3·t², t: 0 s .. 2 s)` je `t` čas, ne tuna.
 - **Jednotky** (jako v EngineeringPaper.xyz): integrál má jednotku integrandu krát proměnnou (`∫ q dx` z kN/m a m dá kN), derivace jednotku výrazu lomeno proměnnou (mm/m, u druhé mm/m²). Meze integrálu musí mít stejný rozměr.
-- **Integrál:** adaptivní Gauss–Kronrod 7–15 (jako `$Area` v Calcpadu), relativní přesnost 10⁻¹⁰. Zvládá i slabé singularity v krajích (∫₀¹ 1/√x dx = 2). Když přesnosti nedosáhne (nespojitost, singularita), dá odhad s varováním `W-CALCULUS-ACCURACY`. Opačné meze dají opačné znaménko.
+- **Integrál:** adaptivní Gauss–Kronrod 7–15 (jako `$Area` v Calcpadu), relativní přesnost 10⁻¹⁰. Zvládá i slabé singularity v krajích (∫₀¹ 1/√x dx = 2). Silnou mocninnou singularitu na kraji (x^−0,999, kde skoro celá plocha leží blíž ke kraji, než může ležet jakýkoli bod) pozná z hodnot f ve vzdálenostech 10⁻⁸, 10⁻¹⁰ a 10⁻¹² intervalu (f ≈ C·d^p): kousek u kraje přičte přesně, C·δ^(p+1)/(p+1), zbytek integruje po desetinných úsecích; pro p ≤ −1 (∫₀¹ 1/x) je to chyba `E-INTEGRAL-DIVERGES` (od 0.7). Když přesnosti nedosáhne jinak (nespojitost), dá odhad s varováním `W-CALCULUS-ACCURACY`. Vrchol užší, než jsou rozestupy bodů pravidla (šířka 10⁻⁴ na intervalu 0 .. 1), může propadnout: rozdělte interval u něj. Opačné meze dají opačné znaménko.
 - **Derivace:** centrální diference s Riddersovou (Richardsonovou) extrapolací (jako `$Slope` v Calcpadu), řád 1 nebo 2 (`order: 2`). Funkce musí být v okolí bodu spojitá a hladká.
 - **Součet** `sum(f(k), k: a .. b)` přes celá čísla; `sum(řada)` zůstává.
 - **Tisk:** ∫ s mezemi a dx, d/dx s bodem (|ₓ₌ₐ), Σ s indexem. V řádku dosazení se dosadí hodnoty (meze, q, L…), proměnná zůstane symbolem.
@@ -322,7 +322,7 @@ x_max := maximize(M(x), x: 0 m .. L)             ' kde je M největší: 2,5 m
 M_max := M(x_max)
 ```
 
-- **`roots(p, x)`** dá všechny kořeny mnohočlenu v `x` (nejvýš 20. stupně) jako řadu, i komplexní (`[1; 2j; −2j]`), reálné napřed a vzestupně. Koeficienty program najde z výrazu sám, jednotku `x` z nich (všechny členy musí mít stejný rozměr). Výpočet: Durand–Kernerova iterace a zpřesnění Newtonem. Co není mnohočlen, je chyba `E-ROOTS-POLYNOMIAL`.
+- **`roots(p, x)`** dá všechny kořeny mnohočlenu v `x` (nejvýš 20. stupně) jako řadu, i komplexní (`[1; 2j; −2j]`), reálné napřed a vzestupně. Koeficienty program najde z výrazu sám, jednotku `x` z nich (všechny členy musí mít stejný rozměr). Výpočet: Durand–Kernerova iterace a zpřesnění Newtonem. Jsou-li koeficienty přesné (celá čísla, zlomky, desetinná čísla, jak jsou zapsaná), dolaďuje se Newtonem na přesném mnohočlenu ve zlomcích (Wilkinsonův mnohočlen dá 1 … 20 přesně) a kořeny blízko u sebe se rozloží na činitele bez opakovaných kořenů (Yunův algoritmus): (x − 1)⁵ dá 1 pětkrát, (x − 1,1)² dvakrát 1,1, ne 1,1 ± 5·10⁻⁹ j. Z koeficientů jen zaokrouhlených (√2) dostanou blízké kořeny varování `W-ROOTS-CLOSE` (od 0.7). Co není mnohočlen, je chyba `E-ROOTS-POLYNOMIAL`.
 - **`minimize(f(x), x: a .. b)`** a **`maximize`** dají místo v intervalu, kde je `f` nejmenší (největší), s jednotkou intervalu; hodnota je pak `f(x_min)`. Hledá se celý interval (400 bodů, pak zlatý řez kolem nejlepšího), takže se najde globální extrém v intervalu, ne nejbližší lokální. V tisku arg min / arg max s intervalem pod ním.
 
 ### 7.1d Matice a vektory

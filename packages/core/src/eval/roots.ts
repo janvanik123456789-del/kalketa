@@ -9,12 +9,15 @@
  * unit of the variable from them (every term must have the same dimension),
  * and all roots, complex ones too, by the Durand–Kerner iteration, polished by
  * Newton's method; real coefficients give exactly real roots where the
- * imaginary part is only rounding. minimize/maximize: a scan of the interval
+ * imaginary part is only rounding. Coefficients known exactly (whole numbers, fractions, decimals as written) are
+ * first split into factors without repeated roots (Yun's algorithm, the gcd of p and p′ in fractions): a k-fold root
+ * is then found once, exactly k times, not spread by ε^(1/k) around it. Roots close together from rounded
+ * coefficients are said to be so. minimize/maximize: a scan of the interval
  * for the best point, refined by golden-section search around it, so the
  * global extreme in the interval is found, not just the nearest local one.
  */
 
-import { CalcError, fail } from '../diagnostics.js';
+import { CalcError, diagnostic, fail } from '../diagnostics.js';
 import type { Expr } from '../lang/ast.js';
 import { DIMENSIONLESS, divideDims, multiplyDims, powerDim, sameDim, type Dimension } from '../units/dimension.js';
 import { baseUnitSymbol } from '../units/display.js';
@@ -58,7 +61,24 @@ export function rootsOf(call: CallExpr, ctx: EvalContext, evaluate: Evaluate): V
     const c = coefficients[k];
     a.push(c ? divide([c.si, c.im ?? 0], [top.si, top.im ?? 0]) : [0, 0]);
   }
-  const found = [...Array.from({ length: m }, (): Complex => [0, 0]), ...durandKerner(a)];
+  const rough = durandKerner(a);
+  // Rounded coefficients spread a k-fold root by about ε^(1/k), and the iteration converges slowly to it (0.05 for a
+  // fivefold one): roots this close may be one repeated root.
+  const near = (limit: number) => rough.filter((z, i) => rough.some((w, j) => j !== i && Math.hypot(...sub(z, w)) < limit * Math.max(1, Math.hypot(...z), Math.hypot(...w))));
+  const close = near(1e-3);
+  const exact = exactPolynomial(coefficients.slice(m, n + 1));
+  let roots = rough;
+  if (exact && near(0.1).length > 1) {
+    // Coefficients known exactly: the factors without repeated roots, each root as often as it repeats.
+    roots = squareFreeFactors(exact).flatMap(({ factor, exact: part, times }) => durandKerner(factor).map((z) => polishExactly(part, z)).flatMap((z) => Array.from({ length: times }, () => z)));
+  } else if (exact) {
+    // Simple roots, sharpened on the polynomial as it is exactly (the rounding of 20! no longer moves them).
+    roots = rough.map((z) => polishExactly(exact, z));
+  } else if (close.length > 1) {
+    const mean = close.reduce((s, z) => s + z[0], 0) / close.length;
+    ctx.warnings.push(diagnostic('W-ROOTS-CLOSE', call.span, { count: close.length, at: Number(mean.toPrecision(6)) }));
+  }
+  const found = [...Array.from({ length: m }, (): Complex => [0, 0]), ...roots];
   const real = a.every(([, im]) => im === 0);
   const items = found
     // Rounding noise is no part of a root: the imaginary part of roots of real coefficients, a real part of ±2j.
@@ -230,4 +250,124 @@ function brentMinimum(g: (x: number) => number, lo: number, hi: number, tol: num
     }
   }
   return { x, v: fx };
+}
+
+// ---------------------------------------------------------------- exact factors
+
+type Fraction = readonly [bigint, bigint];
+type Poly = Fraction[];
+
+const babs = (v: bigint) => (v < 0n ? -v : v);
+function bgcd(a: bigint, b: bigint): bigint {
+  [a, b] = [babs(a), babs(b)];
+  while (b) [a, b] = [b, a % b];
+  return a || 1n;
+}
+function frac(num: bigint, den: bigint): Fraction {
+  if (den < 0n) [num, den] = [-num, -den];
+  const g = bgcd(num, den);
+  return [num / g, den / g];
+}
+const fadd = (x: Fraction, y: Fraction) => frac(x[0] * y[1] + y[0] * x[1], x[1] * y[1]);
+const fsub = (x: Fraction, y: Fraction) => frac(x[0] * y[1] - y[0] * x[1], x[1] * y[1]);
+const fmul = (x: Fraction, y: Fraction) => frac(x[0] * y[0], x[1] * y[1]);
+const fdiv = (x: Fraction, y: Fraction) => frac(x[0] * y[1], x[1] * y[0]);
+const isZero = (x: Fraction) => x[0] === 0n;
+
+/** Without the zero coefficients at the top. */
+function trim(p: Poly): Poly {
+  const q = [...p];
+  while (q.length > 0 && isZero(q[q.length - 1]!)) q.pop();
+  return q;
+}
+const monic = (p: Poly): Poly => p.map((c) => fdiv(c, p[p.length - 1]!));
+const derivative = (p: Poly): Poly => trim(p.slice(1).map((c, k) => fmul(c, [BigInt(k + 1), 1n])));
+/** The quotient and the remainder of p over q (q not zero). */
+function divmod(p: Poly, q: Poly): { quotient: Poly; remainder: Poly } {
+  let r = trim(p);
+  const quotient: Poly = Array.from({ length: Math.max(0, r.length - q.length + 1) }, (): Fraction => [0n, 1n]);
+  while (r.length >= q.length && r.length > 0) {
+    const shift = r.length - q.length;
+    const factor = fdiv(r[r.length - 1]!, q[q.length - 1]!);
+    quotient[shift] = factor;
+    r = trim(r.map((c, k) => (k >= shift && k - shift < q.length ? fsub(c, fmul(factor, q[k - shift]!)) : c)));
+  }
+  return { quotient, remainder: r };
+}
+function pgcd(p: Poly, q: Poly): Poly {
+  let [a, b] = [trim(p), trim(q)];
+  while (b.length > 0) [a, b] = [b, divmod(a, b).remainder];
+  return monic(a);
+}
+
+/** The polynomial in fractions, when every coefficient is known exactly as one (no root, no imaginary part). */
+function exactPolynomial(coefficients: readonly (Quantity | undefined)[]): Poly | undefined {
+  const p: Poly = [];
+  for (const c of coefficients) {
+    if (!c) p.push([0n, 1n]);
+    else if (c.im || !c.exact || c.exact.root !== 1n) return undefined;
+    else p.push([c.exact.num, c.exact.den]);
+  }
+  const f = trim(p);
+  return f.length >= 2 ? f : undefined;
+}
+
+/**
+ * The factors of a polynomial without repeated roots, with how often each one's roots repeat (Yun's algorithm). Each
+ * factor as monic complex coefficients from the constant up for durandKerner, and as it is exactly.
+ */
+function squareFreeFactors(f: Poly): { factor: Complex[]; exact: Poly; times: number }[] {
+  const out: { factor: Complex[]; exact: Poly; times: number }[] = [];
+  const a0 = pgcd(f, derivative(f));
+  let b = divmod(f, a0).quotient;
+  let d = trim(divmod(derivative(f), a0).quotient.map((c, k) => fsub(c, derivative(b)[k] ?? [0n, 1n])));
+  for (let times = 1; trim(b).length > 1 && times <= MAX_DEGREE; times++) {
+    const a = pgcd(b, d);
+    if (a.length > 1) out.push({ factor: a.map((c): Complex => [toNumber(c), 0]), exact: a, times });
+    const nextB = divmod(b, a).quotient;
+    const c = divmod(d, a).quotient;
+    d = trim(c.map((x, k) => fsub(x, derivative(nextB)[k] ?? [0n, 1n])));
+    if (d.length < c.length) d = trim(d);
+    b = nextB;
+  }
+  return out;
+}
+
+/** A fraction as the nearest number (numerator and denominator may each be past the range of numbers). */
+function toNumber([num, den]: Fraction): number {
+  const shift = BigInt(Math.max(0, num.toString(2).length - den.toString(2).length - 60));
+  const back = BigInt(Math.max(0, den.toString(2).length - num.toString(2).length + 60));
+  return Number(((num << back) >> shift) / den) * 2 ** (Number(shift) - Number(back));
+}
+
+/** A number as the fraction it is (every number is one with a power of 2 below). */
+function fromNumber(x: number): Fraction {
+  let scale = 0;
+  let y = x;
+  while (!Number.isInteger(y) && scale < 1100) {
+    y *= 2;
+    scale++;
+  }
+  return frac(BigInt(y), 2n ** BigInt(scale));
+}
+
+/**
+ * A real root sharpened by Newton's method on the polynomial as it is exactly, p(x) and p′(x) worked out in fractions:
+ * the rounding of the coefficients (20! of Wilkinson's polynomial) no longer moves it. Complex roots stay as found.
+ */
+function polishExactly(p: Poly, z: Complex): Complex {
+  if (Math.abs(z[1]) > 1e-6 * Math.max(1, Math.abs(z[0]))) return z;
+  const dp = derivative(p);
+  const at = (q: Poly, x: Fraction) => q.reduceRight<Fraction>((sum, c) => fadd(fmul(sum, x), c), [0n, 1n]);
+  let x = z[0];
+  for (let i = 0; i < 6; i++) {
+    const exact = fromNumber(x);
+    const slope = at(dp, exact);
+    if (isZero(slope)) break;
+    const step = toNumber(fdiv(at(p, exact), slope));
+    if (!Number.isFinite(step)) break;
+    x -= step;
+    if (step === 0) break;
+  }
+  return [x, z[1]];
 }

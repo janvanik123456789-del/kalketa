@@ -41,7 +41,7 @@ describe('calculus in print', () => {
 describe('matrices in print', () => {
   it('prints a matrix as a table in brackets, one unit after it when all items share it', () => {
     const [given] = lines('K := [4, -2 | -2, 4] kN/m');
-    expect(toMathML(given!.rhs)).toContain('<mtable>');
+    expect(toMathML(given!.rhs)).toContain('<mtable');
     const result = lines('K := [4, -2 | -2, 4] kN/m\nK =').at(-1)!;
     expect(toText(result.rhs).replace(/\s+/g, ' ')).toBe('[4, −2 | −2, 4] kN/m');
     const mixed = lines('K := [12 kN/m, 6 kN | 6 kN, 4 kN·m]\nK =').at(-1)!;

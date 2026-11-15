@@ -498,6 +498,59 @@ async function reshapeWithRealMouse(): Promise<number> {
   return columns;
 }
 
+/**
+ * The menu of a matrix written in the sheet (K_s := [4; -2 | -2; 4] kN/m), by the right button of the real mouse
+ * on its item in the second row and column: a column to the right makes it 2×3 (zeros in kN/m), "Delete row" is
+ * off at two rows; "Delete column" on the new column brings back 2×2 and the result of lsolve.
+ */
+async function matrixMenuWithRealMouse(contents: Electron.WebContents): Promise<{ rows: string[]; offRow: boolean; grown: number; back: number; solved: boolean; ok: boolean }> {
+  const mark = (row: number, col: number) =>
+    contents.executeJavaScript(`(() => {
+      document.querySelectorAll('#smoke-matrix-cell').forEach((e) => e.removeAttribute('id'));
+      const table = document.querySelector('.layer-view.active .page mtable[data-matrix]');
+      const cell = table?.children[${row}]?.children[${col}];
+      if (cell) cell.id = 'smoke-matrix-cell';
+      return !!cell;
+    })()`) as Promise<boolean>;
+  const columns = () => contents.executeJavaScript(`document.querySelector('.layer-view.active .page mtable[data-matrix]')?.children[0]?.children.length ?? 0`) as Promise<number>;
+  await mark(1, 1);
+  await clickOn('#smoke-matrix-cell', [], 'right');
+  await pause(200);
+  const menu = (await contents.executeJavaScript(
+    `[...document.querySelectorAll('.menu-panel .menu-row')].map((r) => (r.disabled ? '-' : '') + (r.querySelector('.menu-label')?.textContent.trim() ?? ''))`,
+  )) as string[];
+  await clickMenu('Vložit sloupec vpravo');
+  await pause(600);
+  const grown = await columns();
+  await mark(1, 2);
+  await clickOn('#smoke-matrix-cell', [], 'right');
+  await pause(200);
+  await clickMenu('Smazat sloupec');
+  await pause(600);
+  const back = await columns();
+  const solved = ((await contents.executeJavaScript(`[...document.querySelectorAll('.layer-view.active .page .row')].map((r) => r.textContent.replace(/\\s+/g, ''))`)) as string[]).some((r) => r.includes('=[0,6667;0,3333]m'));
+  const rows = menu.filter((label) => /řádek|sloupec/.test(label));
+  const offRow = rows.includes('-Smazat řádek');
+  return { rows, offRow, grown, back, solved, ok: rows.length === 6 && offRow && grown === 3 && back === 2 && solved };
+}
+
+/**
+ * The matrix button of the toolbar asks for the size on a grid: a click on 2 × 3 with the real mouse puts a matrix
+ * of zeros into the line, the cursor in its first item, where the number typed goes.
+ */
+async function matrixSizeWithRealMouse(contents: Electron.WebContents): Promise<{ line: string; ok: boolean }> {
+  await pressKey('End');
+  await pressKey('Enter');
+  await typeText('M_n := ');
+  await clickOn('.tool-button[title^="Matice"]');
+  await pause(300);
+  await clickOn('.matrix-grid button[data-matrix-size="2x3"]');
+  await pause(300);
+  await typeText('1');
+  const line = (await contents.executeJavaScript(`document.querySelector('textarea.row-editor')?.value ?? ''`)) as string;
+  return { line, ok: line === 'M_n := [1; 0; 0 | 0; 0; 0]' };
+}
+
 /** Errors the page wrote to its console during the smoke test. */
 
 // Real input for the smoke test: the events go through Chromium's input
@@ -1100,7 +1153,9 @@ async function layersWithRealInput(picture: string) {
   const finance = userFunction.rows.some((r) => r.replace(/\s+/g, '').includes('=2,6')) && userFunction.rows.some((r) => r.includes('29. 10. 2026'));
   const rod = userFunction.rows.some((r) => r.replace(/\s+/g, '').includes('=157100mm³'));
   const calculus = userFunction.rows.some((r) => r.includes('∫') && r.replace(/\s+/g, '').endsWith('=9'));
-  const matrices = userFunction.rows.some((r) => r.replace(/\s+/g, '').includes('=[0,6667;0,3333]m')) && (await contents.executeJavaScript(`!!document.querySelector('.page mtable')`)) as boolean;
+  const matrixShown = userFunction.rows.some((r) => r.replace(/\s+/g, '').includes('=[0,6667;0,3333]m')) && (await contents.executeJavaScript(`!!document.querySelector('.page mtable')`)) as boolean;
+  const matrixMenu = await matrixMenuWithRealMouse(contents);
+  const matrices = matrixShown && matrixMenu.ok;
   const complex = userFunction.rows.some((r) => r.replace(/\s+/g, '').includes('(27,6−36,8j)A'));
   const ownUnits = userFunction.rows.some((r) => r.replace(/\s+/g, '').includes('100EUR=2500,00CZK'));
   const help =
@@ -1773,10 +1828,11 @@ async function layersWithRealInput(picture: string) {
   await clickOn('.tool-button[title^="Integrál"]');
   await typeText('x²');
   const templateLine = (await contents.executeJavaScript(`document.querySelector('textarea.row-editor')?.value ?? ''`)) as string;
+  const matrixSize = await matrixSizeWithRealMouse(contents);
   await clickOn('.sheet-scroll');
   await pause(400);
   const templateRows = (await contents.executeJavaScript(`[...document.querySelectorAll('.layer-view.active .page .row')].map((r) => r.textContent.replace(/\\s+/g, ''))`)) as string[];
-  const functionBar = templateLine === 'integral(x²; x: 0 .. 1)' && templateRows.some((r) => r.includes('∫') && r.endsWith('=0,3333'));
+  const functionBar = templateLine === 'integral(x²; x: 0 .. 1)' && templateRows.some((r) => r.includes('∫') && r.endsWith('=0,3333')) && matrixSize.ok;
 
   // Revisions: File > Revisions freezes A; a new line makes a draft; the comparison and the footer say so.
   await clickOn('.menubar-item:nth-child(1) > button');
@@ -3490,7 +3546,7 @@ async function layersWithRealInput(picture: string) {
   // The folder of the file saved last is where the open and save dialogs start next time.
   const folderKept = lastFolder() === dirname(resolve(tabFile));
   const saveOnClose = { closeButtons, keptOnCancel, savedOnClose, windowSaved, folderKept, ok: closeButtons.join('|') === 'Uložit|Neukládat|Zrušit' && keptOnCancel && savedOnClose && windowSaved && folderKept };
-  return { ...state, pickTaken, deflection, derivations, summaryOk, summaryOpens, summaryAtEnd, bookStyle, verdictFuture, verdictBack, pageHead, definitionAtCursor, solveFormatted, sheetGridOk, sheetGrid, tableEnter, tableEnterAt, lastRowEnter, draggedRows, markedAfterDrag, selectedAll, bothFormatted, roundedOn, equationNumber, solvedByFormula, rootsAndExtremes, wordText, wordColored, paletteColored, wordPrinted, cellMarked, cellFont, systemFont, cellDeleted, paperRoots, tableRowAdded, chartSteps, samplesOk, sampleTab, newKeepsExample, citations, notesPicture, notesPlaced, split, mainHidden, twoLayers, addKinds, tableStrip, pastedTable, cellPaste, renamedTables, unusedTables, tablesAfterDelete, aiTabWhileEmpty, aiTabAfterClose, second, firstKept, documents, newWindow, oneCopy, multi, userFunction, functions, solved, ownUnits, complex, finance, money, rod, calculus, matrices, charts, chartTip, functionBar, templateLine, revisions, roots, rootSteps, toolIcons, aiSettings, aiChat, mcp, pdfCleanup, theoryLibrary, study, sheetPicture, cubeLine, rootLine, frozen, verifiedText, statusAfterFreeze, statusDraft, footerDraft, comparedText, licences, aiReadOnly, aiDeletable, aiMenu, help, pasted, resized, dropped, fileCopied, pastedIdle, shownAfterPaste, pictureMenu, sideGroup, widened, movedPicture, wrapped, cleared, unwrapped, placedFree, strictPlaced, canvasOk, besideText, pictures, blocksOk, userChart, quadraticSample, saveOnClose, relations: relationsOk, chartEdit: chartEdit.ok, chartEditSteps: chartEdit };
+  return { ...state, pickTaken, deflection, derivations, summaryOk, summaryOpens, summaryAtEnd, bookStyle, verdictFuture, verdictBack, pageHead, definitionAtCursor, solveFormatted, sheetGridOk, sheetGrid, tableEnter, tableEnterAt, lastRowEnter, draggedRows, markedAfterDrag, selectedAll, bothFormatted, roundedOn, equationNumber, solvedByFormula, rootsAndExtremes, wordText, wordColored, paletteColored, wordPrinted, cellMarked, cellFont, systemFont, cellDeleted, paperRoots, tableRowAdded, chartSteps, samplesOk, sampleTab, newKeepsExample, citations, notesPicture, notesPlaced, split, mainHidden, twoLayers, addKinds, tableStrip, pastedTable, cellPaste, renamedTables, unusedTables, tablesAfterDelete, aiTabWhileEmpty, aiTabAfterClose, second, firstKept, documents, newWindow, oneCopy, multi, userFunction, functions, solved, ownUnits, complex, finance, money, rod, calculus, matrices, matrixMenu, charts, chartTip, functionBar, templateLine, matrixSize, revisions, roots, rootSteps, toolIcons, aiSettings, aiChat, mcp, pdfCleanup, theoryLibrary, study, sheetPicture, cubeLine, rootLine, frozen, verifiedText, statusAfterFreeze, statusDraft, footerDraft, comparedText, licences, aiReadOnly, aiDeletable, aiMenu, help, pasted, resized, dropped, fileCopied, pastedIdle, shownAfterPaste, pictureMenu, sideGroup, widened, movedPicture, wrapped, cleared, unwrapped, placedFree, strictPlaced, canvasOk, besideText, pictures, blocksOk, userChart, quadraticSample, saveOnClose, relations: relationsOk, chartEdit: chartEdit.ok, chartEditSteps: chartEdit };
 }
 
 /** The tidied sources saved as a library (.kalkt) and attached in the chat: the model cites it by its key. */

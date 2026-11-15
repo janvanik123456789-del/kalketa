@@ -267,6 +267,13 @@ F := polyfit(h, w, 1)
     expect(si(sheet, 's')).toBeLessThan(0.05);
   });
 
+  it('gives s of an exponential in the unit of y, as R² is, not of ln y', () => {
+    // numpy: √(Σ(c − a·e^(b·t))²/3) = 0.0186291 m (of ln c it would be 0.0181894, without a unit).
+    const sheet = 't := [0, 1, 2, 3, 4]\nc := [2.02, 1.19, 0.75, 0.44, 0.27] m\nF := fit(c, x: t, kind: "exp")\ns := fit_s(F)\ncheck s > 0 m';
+    expect(si(sheet, 's')).toBeCloseTo(0.0186291, 6);
+    expect(codes(sheet)).not.toContain('E-UNIT-MISMATCH');
+  });
+
   it('says there is nothing to tell when no degree of freedom is left', () => {
     expect(codes('p := polyfit([1, 2], [3, 5], 1)\ne := fit_se(p)')).toContain('E-DOMAIN');
     expect(codes('a := 1\ne := fit_se(a)')).toContain('E-TYPE');

@@ -1026,3 +1026,10 @@ button.icon:hover { color: var(--accent); }
 .mcp-help table { border-collapse: collapse; }
 .mcp-help td, .mcp-help th { border: 1px solid var(--border, #d0d4da); padding: 2px 6px; }
 .mcp-help-open.link { border: none; background: none; padding: 0; color: #2a5db0; text-decoration: underline; cursor: pointer; font: inherit; }
+
+/* Insert → matrix: the size picked on a grid. */
+.matrix-grid { display: inline-flex; flex-direction: column; gap: 3px; }
+.matrix-grid-row { display: flex; gap: 3px; }
+.matrix-grid button { width: 22px; height: 22px; padding: 0; border: 1px solid var(--border, #d0d4da); border-radius: 2px; background: transparent; cursor: pointer; }
+.matrix-grid button.on { background: var(--accent-soft); border-color: var(--accent); }
+.matrix-grid-size { margin: 8px 0 0; }

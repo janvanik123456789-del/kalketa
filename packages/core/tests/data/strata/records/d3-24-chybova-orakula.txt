@@ -25,7 +25,7 @@
 26 definition kombinace_mimo: error  E-DOMAIN
 27 definition deleni_nulou_mod: error  E-DOMAIN
 28 definition nerovnake_rady: error  E-VECTOR-LENGTH
-29 definition matice_nesedi: error  E-MATRIX-SHAPE
+29 definition matice_nesedi: error  E-MATRIX-PRODUCT
 30 definition krateni_nuly: error  E-DIV-ZERO
 31 definition log_zerova_mocnina: 1
 32 check: true

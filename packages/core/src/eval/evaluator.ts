@@ -391,8 +391,12 @@ function vectorBinary(op: BinaryOperator, left: Value, right: Value, leftExpr: E
  * A·B and A·v as matrix products, A^n and A^-1. A series next to a matrix is
  * a column (A·v), or a row on the left (v·A).
  */
+/** A matrix as a message names it: "A (2×3)", or its size alone where it has no name. */
+export function namedShape(expr: Expr, rows: number, cols: number): string {
+  return expr.kind === 'variable' ? `${expr.name} (${rows}×${cols})` : `${rows}×${cols}`;
+}
+
 function matrixBinary(op: BinaryOperator, left: Value, right: Value, leftExpr: Expr, rightExpr: Expr, span: Span, ctx: EvalContext): Value {
-  const shape = (m: MatrixValue) => `${m.rows}×${m.cols}`;
   const each = (m: MatrixValue, f: (q: Quantity, k: number) => Value): MatrixValue => ({ ...m, items: m.items.map((q, k) => asComplex(f(q, k), span)) });
   if (op === '^') {
     if (left.type !== 'matrix') return fail('E-TYPE', rightExpr.span, { expected: 'number', found: 'matrix' });
@@ -406,14 +410,21 @@ function matrixBinary(op: BinaryOperator, left: Value, right: Value, leftExpr: E
     return power;
   }
   if (op === '+' || op === '-') {
-    if (left.type !== 'matrix' || right.type !== 'matrix') return fail('E-MATRIX-SHAPE', span, { operator: op, left: left.type === 'matrix' ? shape(left) : left.type, right: right.type === 'matrix' ? shape(right) : right.type });
-    if (left.rows !== right.rows || left.cols !== right.cols) fail('E-MATRIX-SHAPE', span, { operator: op, left: shape(left), right: shape(right) });
+    // Of a number or a series the expression as written: "2", "u".
+    const named = (v: Value, e: Expr) => (v.type === 'matrix' ? namedShape(e, v.rows, v.cols) : e.kind === 'variable' ? e.name : v.type === 'quantity' && e.kind === 'number' ? String(e.value) : '…');
+    const params = { left: named(left, leftExpr), operator: op === '-' ? '−' : op, right: named(right, rightExpr) };
+    if (left.type === 'quantity' || right.type === 'quantity') return fail('E-MATRIX-SUM-NUMBER', span, params);
+    if (left.type !== 'matrix' || right.type !== 'matrix') return fail('E-MATRIX-SUM-SERIES', span, params);
+    if (left.rows !== right.rows || left.cols !== right.cols) fail('E-MATRIX-SUM', span, params);
     return each(left, (q, k) => arithmetic(op, q, right.items[k]!, leftExpr, rightExpr, span, ctx));
   }
   if (op === '*' || op === '/') {
     // A number scales every item; a matrix or series multiplies as a matrix.
     if (right.type === 'quantity') return each(left as MatrixValue, (q) => arithmetic(op, q, right, leftExpr, rightExpr, span, ctx));
-    if (op === '/') return fail('E-TYPE', rightExpr.span, { expected: 'number', found: right.type });
+    if (op === '/') {
+      const shapeOf = (v: Value, e: Expr) => (v.type === 'matrix' ? namedShape(e, v.rows, v.cols) : v.type === 'vector' ? namedShape(e, v.items.length, 1) : e.kind === 'variable' ? e.name : e.kind === 'number' ? String(e.value) : '…');
+      return fail('E-MATRIX-DIVIDE', span, { left: shapeOf(left, leftExpr), right: shapeOf(right, rightExpr) });
+    }
     if (left.type === 'quantity') return each(right as MatrixValue, (q) => arithmetic(op, left, q, leftExpr, rightExpr, span, ctx));
     const b = asMatrix(right, rightExpr.span);
     // A series before a row is a column: b·transpose(b) is the matrix of a member. Before anything else it is a row.
@@ -429,7 +440,10 @@ function matrixBinary(op: BinaryOperator, left: Value, right: Value, leftExpr: E
 
 /** A·B: every item a sum of products, whose units must agree. */
 function product(a: MatrixValue, b: MatrixValue, leftExpr: Expr, rightExpr: Expr, span: Span, ctx: EvalContext): MatrixValue {
-  if (a.cols !== b.rows) fail('E-MATRIX-SHAPE', span, { operator: '·', left: `${a.rows}×${a.cols}`, right: `${b.rows}×${b.cols}` });
+  if (a.cols !== b.rows) {
+    // A (2×3) · B (2×2): the columns of the left against the rows of the right, by their names where they have them.
+    fail('E-MATRIX-PRODUCT', span, { left: namedShape(leftExpr, a.rows, a.cols), right: namedShape(rightExpr, b.rows, b.cols), cols: a.cols, rows: b.rows });
+  }
   const items: Quantity[] = [];
   for (let i = 0; i < a.rows; i++) {
     for (let j = 0; j < b.cols; j++) {
@@ -665,6 +679,19 @@ function keptHint(scaled: Quantity | undefined): boolean {
   return !isDimensionless(scaled.dim) || scaled.hint.factor === 1;
 }
 
+/**
+ * The number of a sum whose operands are exact: (1/3 + 10^20) − 10^20 is 1/3, not the 0 left of the floating
+ * point. Taken from the exact form only where the operands cancel (the sum far below them) and both forms
+ * agree with their numbers; elsewhere the number of floating point, small rests snapped to 0 as without forms.
+ */
+function exactWhereCancelled(raw: number, a: Quantity, b: Quantity, sum: X.Exact): number {
+  const largest = Math.max(Math.abs(a.si), Math.abs(b.si));
+  const value = X.toNumber(sum);
+  const agrees = (q: Quantity) => Math.abs(X.toNumber(q.exact!) - q.si) <= 4 * Number.EPSILON * Math.abs(q.si);
+  if (Math.abs(value) < 1e-6 * largest && agrees(a) && agrees(b)) return value;
+  return Math.abs(raw) <= CANCELLATION * largest ? 0 : raw;
+}
+
 function addSubtract(op: '+' | '-', a: Quantity, b: Quantity, span: Span, ctx: EvalContext): Quantity {
   if (!sameDim(a.dim, b.dim)) {
     fail('E-UNIT-MISMATCH', span, { operator: op, left: writtenUnit(a), right: writtenUnit(b) });
@@ -672,8 +699,8 @@ function addSubtract(op: '+' | '-', a: Quantity, b: Quantity, span: Span, ctx: E
   const raw = op === '+' ? a.si + b.si : a.si - b.si;
   // 30.000000000000029 kN − 30 kN: what is left of two nearly equal numbers below a few units of their last digit
   // has no digit of its own; it is zero, not 2.9E-14 kN printed as a result.
-  const si = Math.abs(raw) <= CANCELLATION * Math.max(Math.abs(a.si), Math.abs(b.si)) ? 0 : raw;
   const sum = a.exact && b.exact ? (op === '+' ? X.add(a.exact, b.exact) : X.subtract(a.exact, b.exact)) : undefined;
+  const si = sum ? exactWhereCancelled(raw, a, b, sum) : Math.abs(raw) <= CANCELLATION * Math.max(Math.abs(a.si), Math.abs(b.si)) ? 0 : raw;
   const exact = sum ? { exact: sum } : {};
 
   // Absolute temperatures: T + T is meaningless, T - T is a difference.

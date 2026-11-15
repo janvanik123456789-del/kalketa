@@ -17,7 +17,7 @@
 20 definition c11: 0.958333 d
 22 heading: none
 23 definition K_c: 2×2
-24 definition c12: error  E-MATRIX-SHAPE
+24 definition c12: error  E-MATRIX-SUM
 25 definition c13: error  E-MATRIX-SINGULAR
 26 definition c14: error  E-MATRIX-SQUARE
 28 heading: none

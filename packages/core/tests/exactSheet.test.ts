@@ -16,6 +16,15 @@ describe('exact results of a sheet', () => {
     expect(shown(last('d := (0.5 m)^0.5').display?.exact)).toBe('1/2√2');
   });
 
+  it('takes the number of the exact form where big operands cancel', () => {
+    // Floating point leaves 0 of (1/3 + 10^20) − 10^20; the forms are exact.
+    expect(last('a := (1/3 + 10^20) - 10^20').display?.value).toBeCloseTo(1 / 3, 15);
+    expect(last('d := (2^60 + 1) - 2^60').display?.value).toBe(1);
+    expect(last('e := (1 + 1e-15) - 1').display?.value).toBe(1e-15);
+    // Without exact forms the small rest stays snapped to 0, as before.
+    expect(last('c := 30.000000000000029 - 30').display?.value).toBe(0);
+  });
+
   it('shows nothing where the decimals end or the value is no fraction', () => {
     expect(last('x := 75/2').display?.exact).toBeUndefined();
     expect(last('x := π/3').display?.exact).toBeUndefined();

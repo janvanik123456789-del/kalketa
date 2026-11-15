@@ -565,7 +565,7 @@ describe('short things from the study of other programs', () => {
     expect(list('A := hprod([1, 2 | 3, 4], [5, 6 | 7, 8])', 'A')).toEqual([5, 12, 21, 32]);
     expect(list('A := kprod([1, 2], transpose([1, 1]))', 'A')).toEqual([1, 1, 2, 2]);
     expect(codes('A := submatrix([1, 2 | 3, 4], 1, 3, 1, 1)')).toContain('E-INDEX');
-    expect(codes('A := augment([1 | 2], [1 | 2 | 3])')).toContain('E-MATRIX-SHAPE');
+    expect(codes('A := augment([1 | 2], [1 | 2 | 3])')).toContain('E-MATRIX-ROWS');
   });
 });
 

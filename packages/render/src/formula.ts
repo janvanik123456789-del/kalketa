@@ -182,7 +182,8 @@ function render(expr: Expr, o: FormulaOptions): Rendered {
       const operand = render(expr.operand, o);
       if (expr.operator === '+') return operand;
       const symbol = expr.operator === 'not' ? '¬' : expr.operator === '±' ? '±' : '−';
-      return { node: row(mo(symbol), wrap(operand, operand.prec <= 5)), prec: 6, negative: true };
+      // −(−7), not −−7: a negative operand keeps its parentheses.
+      return { node: row(mo(symbol), wrap(operand, operand.prec <= 5 || !!operand.negative)), prec: 6, negative: true };
     }
     case 'binary':
       // A unit after a group reads like a unit after a number: "(3 + 4j) Ω".
@@ -215,7 +216,7 @@ function render(expr: Expr, o: FormulaOptions): Rendered {
     case 'range':
       return { node: row(render(expr.low, o).node, mo('…'), render(expr.high, o).node), prec: ATOM };
     case 'matrix':
-      return { node: row(mo('['), table(expr.rows.map((r) => r.map((item) => render(item, o).node))), mo(']')), prec: ATOM };
+      return { node: row(mo('['), table(expr.rows.map((r) => r.map((item) => render(item, o).node)), expr.span.offset), mo(']')), prec: ATOM };
     case 'index': {
       // CF[1] is written CF₁.
       const object = render(expr.object, o);

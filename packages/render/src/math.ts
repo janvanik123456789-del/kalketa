@@ -24,7 +24,8 @@ export type MathNode =
   /** Base with limits beside it: ∫ from a to b. */
   | { readonly k: 'subsup'; readonly b: MathNode; readonly s: MathNode; readonly e: MathNode }
   /** Rows of cells: the inside of a matrix. */
-  | { readonly k: 'table'; readonly rows: readonly (readonly MathNode[])[] }
+  /** source: offset of the matrix as written in the sheet ([1, 2 | 3, 4]), for the editor's menu of rows and columns. */
+  | { readonly k: 'table'; readonly rows: readonly (readonly MathNode[])[]; readonly source?: number }
   /** Base with limits under and over it: ∑ from k = 1 to n. */
   | { readonly k: 'underover'; readonly b: MathNode; readonly u: MathNode; readonly o: MathNode }
   | { readonly k: 'paren'; readonly c: MathNode }
@@ -51,7 +52,7 @@ export const sub = (b: MathNode, s: MathNode): MathNode => ({ k: 'sub', b, s });
 export const sqrt = (c: MathNode): MathNode => ({ k: 'sqrt', c });
 export const nroot = (c: MathNode, i: MathNode): MathNode => ({ k: 'root', c, i });
 export const subsup = (b: MathNode, s: MathNode, e: MathNode): MathNode => ({ k: 'subsup', b, s, e });
-export const table = (rows: readonly (readonly MathNode[])[]): MathNode => ({ k: 'table', rows });
+export const table = (rows: readonly (readonly MathNode[])[], source?: number): MathNode => ({ k: 'table', rows, ...(source !== undefined ? { source } : {}) });
 export const underover = (b: MathNode, u: MathNode, o: MathNode): MathNode => ({ k: 'underover', b, u, o });
 export const paren = (c: MathNode): MathNode => ({ k: 'paren', c });
 export const vec = (b: MathNode): MathNode => ({ k: 'vec', b });
@@ -116,7 +117,7 @@ function ml(node: MathNode): string {
     case 'root':
       return `<mroot>${ml(node.c)}${ml(node.i)}</mroot>`;
     case 'table':
-      return `<mtable>${node.rows.map((r) => `<mtr>${r.map((c) => `<mtd>${ml(c)}</mtd>`).join('')}</mtr>`).join('')}</mtable>`;
+      return `<mtable${node.source !== undefined ? ` data-matrix="${node.source}"` : ''}>${node.rows.map((r) => `<mtr>${r.map((c) => `<mtd>${ml(c)}</mtd>`).join('')}</mtr>`).join('')}</mtable>`;
     case 'subsup':
       return `<msubsup>${ml(node.b)}${ml(node.s)}${ml(node.e)}</msubsup>`;
     case 'underover':

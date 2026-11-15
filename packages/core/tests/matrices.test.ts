@@ -46,9 +46,32 @@ describe('matrices', () => {
     close(numbersOf('[1, 1]·[1, 2 | 3, 4]'), [4, 6]);
     close(numbersOf('A := [1, 2 | 3, 4]\nA^2'), [[7, 10], [15, 22]]);
     close(numbersOf('A := [4, 7 | 2, 6]\nA^-1'), [[0.6, -0.7], [-0.2, 0.4]]);
-    expect(codes('[1, 2 | 3, 4]·[1, 2, 3]')).toEqual(['E-MATRIX-SHAPE']);
+    expect(codes('[1, 2 | 3, 4]·[1, 2, 3]')).toEqual(['E-MATRIX-PRODUCT']);
+    // The message names the matrices and says what must agree: the columns of the left, the rows of the right.
+    const wrong = evaluateSheet('A := [1, 2, 3 | 4, 5, 6]\nB := [1, 2 | 3, 4]\nC := A·B').diagnostics[0]!;
+    expect([wrong.code, wrong.params]).toEqual(['E-MATRIX-PRODUCT', { left: 'A (2×3)', right: 'B (2×2)', cols: 3, rows: 2 }]);
     // Units of a product must add up: kN·m + kN·s is wrong.
     expect(codes('[1 kN, 2 kN | 3 kN, 4 kN]·[1 m, 2 s]')).toEqual(['E-UNIT-MISMATCH']);
+  });
+
+  it('say for every operation of two matrices what must agree, naming them', () => {
+    const sheet = ['A := [1, 2, 3 | 4, 5, 6]', 'B := [1, 2 | 3, 4]', 'u := [1, 2, 3]'];
+    const first = (line: string) => {
+      const d = evaluateSheet([...sheet, line].join('\n')).diagnostics[0]!;
+      return [d.code, d.params];
+    };
+    expect(first('C := A + B')).toEqual(['E-MATRIX-SUM', { left: 'A (2×3)', operator: '+', right: 'B (2×2)' }]);
+    expect(first('C := A - B')).toEqual(['E-MATRIX-SUM', { left: 'A (2×3)', operator: '−', right: 'B (2×2)' }]);
+    expect(first('C := A + 2')).toEqual(['E-MATRIX-SUM-NUMBER', { left: 'A (2×3)', operator: '+', right: '2' }]);
+    expect(first('C := B + u')).toEqual(['E-MATRIX-SUM-SERIES', { left: 'B (2×2)', operator: '+', right: 'u' }]);
+    expect(first('C := A / B')).toEqual(['E-MATRIX-DIVIDE', { left: 'A (2×3)', right: 'B (2×2)' }]);
+    expect(first('C := 2 / B')).toEqual(['E-MATRIX-DIVIDE', { left: '2', right: 'B (2×2)' }]);
+    expect(first('C := hprod(A, B)')).toEqual(['E-MATRIX-SIZE', { function: 'hprod', left: 'A (2×3)', right: 'B (2×2)' }]);
+    expect(first('C := augment(A, [1 | 2 | 3])')).toEqual(['E-MATRIX-ROWS', { function: 'augment', left: 'A (2×3)', right: '3×1' }]);
+    expect(first('C := stack(A, B)')).toEqual(['E-MATRIX-COLS', { function: 'stack', left: 'A (2×3)', right: 'B (2×2)' }]);
+    expect(first('C := lsolve(B, u)')).toEqual(['E-MATRIX-ROWS', { function: 'lsolve', left: 'B (2×2)', right: 'u (3×1)' }]);
+    // The way the message of a matrix and a number points to works.
+    close(numbersOf('A := [1, 2 | 3, 4]\nmatrix(A[i, j] + 2, i: 1 .. rows(A), j: 1 .. cols(A))'), [[3, 4], [5, 6]]);
   });
 
   it('det, inverse, transpose and friends', () => {

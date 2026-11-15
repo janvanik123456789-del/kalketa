@@ -106,6 +106,8 @@ export interface CommandContext {
     toggleGreekCapitals(): void;
     /** A function template with ‸ where the cursor goes; `line` puts it on a line of its own. */
     insertTemplate(template: string, line?: boolean): void;
+    /** A new matrix, its size picked first. */
+    insertMatrix(): void;
     insertPicture(): void;
     insertCanvas(): void;
   importSmathFile(): void;
@@ -230,7 +232,7 @@ export function buildCommands(ctx: CommandContext): Map<string, Command> {
       label: t(c, `cmd.fn.${fn.id}` as UiKey),
       ...(fn.glyph ? { glyph: fn.glyph } : {}),
       enabled: true,
-      run: () => a.insertTemplate(fn.text, fn.line),
+      run: fn.id === 'matrix' ? a.insertMatrix : () => a.insertTemplate(fn.text, fn.line),
     });
   }
   return new Map(list.map((cmd) => [cmd.id, cmd]));

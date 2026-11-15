@@ -147,3 +147,10 @@ describe('reference R1 printout', () => {
     expect(printHtml(r, { catalog: cs, registry: defaultRegistry, title: '<b>' })).not.toMatch(/<script>|<title><b>/);
   });
 });
+
+describe('matrices written in the sheet', () => {
+  it('mark where the written matrix starts, for the menu of its rows and columns; values shown are not marked', () => {
+    const html = printHtml(evaluateSheet('A := [1, 2 | 3, 4]\nB := A·A'), { catalog: catalogFor('cs'), registry: defaultRegistry, title: 'T' });
+    expect(html.match(/data-matrix="(\d+)"/g)).toEqual(['data-matrix="5"']);
+  });
+});

@@ -755,3 +755,38 @@ export function AboutDialog({ catalog, onClose }: { catalog: Catalog; onClose():
     </Dialog>
   );
 }
+
+/** The largest matrix the grid offers; a bigger one is written by hand or grown from the menu of its items. */
+const MATRIX_GRID = 6;
+
+/**
+ * Insert → matrix: its size picked on a grid as a table in Word is (the mouse over the cells, a click inserts);
+ * Enter takes the size shown, 2 × 2 at first.
+ */
+export function MatrixSizeDialog({ catalog, onPick, onClose }: { catalog: Catalog; onPick(rows: number, cols: number): void; onClose(): void }) {
+  const [size, setSize] = useState({ rows: 2, cols: 2 });
+  return (
+    <Dialog title={t(catalog, 'matrix.sizeTitle')} catalog={catalog} onClose={onClose} onOk={() => onPick(size.rows, size.cols)}>
+      <div className="matrix-grid" role="grid">
+        {Array.from({ length: MATRIX_GRID }, (_, r) => (
+          <div key={r} className="matrix-grid-row" role="row">
+            {Array.from({ length: MATRIX_GRID }, (__, c) => (
+              <button
+                key={c}
+                type="button"
+                role="gridcell"
+                data-matrix-size={`${r + 1}x${c + 1}`}
+                className={r < size.rows && c < size.cols ? 'on' : ''}
+                aria-label={t(catalog, 'matrix.size', { rows: r + 1, cols: c + 1 })}
+                onMouseEnter={() => setSize({ rows: r + 1, cols: c + 1 })}
+                onFocus={() => setSize({ rows: r + 1, cols: c + 1 })}
+                onClick={() => onPick(r + 1, c + 1)}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+      <p className="matrix-grid-size">{t(catalog, 'matrix.size', { rows: size.rows, cols: size.cols })}</p>
+    </Dialog>
+  );
+}

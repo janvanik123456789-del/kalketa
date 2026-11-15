@@ -204,7 +204,7 @@ export const EN_FUNCTION_DETAILS: Readonly<Record<string, string>> = {
   cov: 'cov(x, y) is Σ(x − x̄)(y − ȳ) / (n − 1). Of a matrix it gives the matrix of covariances of its columns.',
   corr: 'Pearson\'s r, between −1 and 1. Of a matrix it gives the matrix of correlations of its columns. Spearman\'s is corr(ranks(x), ranks(y)).',
   quantile: 'The value below which the share p of the data lies: quantile(v, 0.25) is the lower quartile. It interpolates between sorted items as R and NumPy do; books sometimes differ a little. p may be a series.',
-  fit_s: 'The estimated spread of the points about the curve, √(Σr² / (n − k)), in the unit of y. For fits "exp" and "power" it is that of ln y.',
+  fit_s: 'The estimated spread of the points about the curve, √(Σr² / (n − k)), in the unit of y. For fits "exp" and "power" too it is in the unit of y (as R² is); there the errors of fit_se come from the fit of ln y.',
   fit_se: 'The series of standard errors of the coefficients, in the order F[1], F[2] read them. Needs more points than coefficients.',
   fit_r2: 'The coefficient of determination R²: how much of the variance of y the curve explains. The same number as printed with the fit.',
   interp1: 'The value at xi by the points x, y. Method: "linear" (a broken line, the default), "nearest", "spline", "pchip"; with "extrap" it goes on past the end points, otherwise that is an error. x must be ascending; xi may be a number or a series.',

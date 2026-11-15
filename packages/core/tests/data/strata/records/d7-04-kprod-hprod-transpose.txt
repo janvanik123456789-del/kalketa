@@ -9,4 +9,4 @@
 9 definition tM: 2×2
 10 definition M: 2×2
 11 definition w: [3]
-12 definition sp: error  E-MATRIX-SHAPE
+12 definition sp: error  E-MATRIX-PRODUCT

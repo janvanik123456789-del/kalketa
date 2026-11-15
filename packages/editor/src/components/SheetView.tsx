@@ -34,6 +34,7 @@ import { autocorrect, completionsFor, wordToComplete, type Completion } from '..
 import { helpOf } from '../logic/functionHelp.js';
 import { builtinFunctions } from '@kalketa/core';
 import { unitChoices } from '../logic/unitChoices.js';
+import { canEditMatrix, editMatrix, lineStart, MATRIX_ACTIONS, matrixLiteralAt, matrixUses } from '../logic/matrixEdit.js';
 
 export interface EditRange {
   readonly start: number;
@@ -184,6 +185,25 @@ function precisionMenuItems(seg: Segment, catalog: Catalog, change: RowChange, s
   ];
 }
 
+/** An item of a matrix written in the sheet: where its literal starts in the source, and the item's row and column. */
+interface MatrixCell {
+  readonly offset: number;
+  readonly row: number;
+  readonly col: number;
+}
+
+/** The item of a written matrix (<mtable data-matrix>) under the mouse; a table of a value inside it is skipped. */
+function matrixCellAt(target: Element): MatrixCell | undefined {
+  for (let cell = target.closest('mtd'); cell; cell = cell.parentElement?.closest('mtd') ?? null) {
+    const tr = cell.parentElement;
+    const table = tr?.parentElement;
+    const offset = table?.getAttribute('data-matrix');
+    if (!tr || !table || offset === null || offset === undefined) continue;
+    return { offset: Number(offset), row: [...table.children].indexOf(tr), col: [...tr.children].indexOf(cell) };
+  }
+  return undefined;
+}
+
 /** The menu of the right button of a row with a result: its precision, its equation number, a cell beside. */
 function formatMenuItems(seg: Segment, catalog: Catalog, change: RowChange, shown?: (decimals: number) => string, numbered?: boolean, latex?: string, complex?: boolean): MenuItem[] {
   const box = lineAttributesOf(seg.text).has('box');
@@ -296,7 +316,7 @@ export function SheetView(props: Props) {
   const [summaryMenu, setSummaryMenu] = useState<{ x: number; y: number } | undefined>();
   // A menu of the floating toolbar of the line being edited (its precision or unit).
   const [toolMenu, setToolMenu] = useState<{ items: readonly MenuItem[]; at: { x: number; y: number } } | undefined>();
-  const [formatMenu, setFormatMenu] = useState<{ seg: Segment; at: { x: number; y: number }; text?: boolean; table?: boolean; solveLine?: string } | undefined>();
+  const [formatMenu, setFormatMenu] = useState<{ seg: Segment; at: { x: number; y: number }; text?: boolean; table?: boolean; solveLine?: string; matrix?: MatrixCell } | undefined>();
   // Where a dragged picture would land: a line across the page body.
   const [dropMark, setDropMark] = useState<{ x: number; y: number; width: number } | undefined>();
   // Where a picture placed freely would stand while it is dragged.
@@ -714,6 +734,36 @@ export function SheetView(props: Props) {
     );
   };
 
+  /**
+   * Rows and columns of a matrix written in the line, around the item clicked. The text of the literal changes
+   * (new items 0); where the matrix meets another one in a product or sum, a note says so first.
+   */
+  const matrixMenuItems = (seg: Segment, cell: MatrixCell): MenuItem[] => {
+    const local = cell.offset - lineStart(result.source, seg.start);
+    const literal = matrixLiteralAt(seg.text, local);
+    if (!literal) return [];
+    const ui = props.uiCatalog;
+    const row = seg.statement !== undefined ? result.statements[seg.statement] : undefined;
+    const name = row?.statement.kind === 'definition' ? row.statement.name : undefined;
+    const uses = name ? matrixUses(result, name, seg.start) : [];
+    const note: MenuItem[] = name && uses.length > 0 ? [{ kind: 'action', label: t(ui, 'matrix.usedWith', { name, lines: uses.join(', ') }), enabled: false, run: () => {} }, { kind: 'separator' }] : [];
+    return [
+      ...note,
+      ...MATRIX_ACTIONS.flatMap((action, i): MenuItem[] => [
+        ...(i === 4 ? [{ kind: 'separator' } as MenuItem] : []),
+        {
+          kind: 'action',
+          label: t(ui, `matrix.${action}` as UiKey),
+          enabled: canEditMatrix(literal.rows, action),
+          run: () => {
+            const text = editMatrix(seg.text, local, action, cell.row, cell.col);
+            if (text) props.onReplace(seg.start, seg.end, text);
+          },
+        },
+      ]),
+    ];
+  };
+
   /** An input of a plain number gets a slider (a := -2 {slider=-5..5}): dragged, the number of the line changes. */
   const sliderItems = (seg: Segment): MenuItem[] => {
     const at = inputNumber(seg.text);
@@ -1002,6 +1052,7 @@ export function SheetView(props: Props) {
             const formulas = props.formulaMenu?.(formatMenu.seg.end) ?? [];
             const items = [...formatMenuItems(formatMenu.seg, props.uiCatalog, change, shown, own?.kind === 'equation' && own.number !== undefined, own ? blockLatex(own) : undefined, !!display?.im), ...sliderItems(formatMenu.seg), ...(formulas.length > 0 ? [{ kind: 'separator' } as MenuItem, ...formulas] : [])];
             const solveLine = formatMenu.solveLine;
+            if (formatMenu.matrix) return [...matrixMenuItems(formatMenu.seg, formatMenu.matrix), { kind: 'separator' as const }, ...items];
             return solveLine
               ? [{ kind: 'action' as const, label: t(props.uiCatalog, 'solve.toDefinition'), run: () => props.onReplace(formatMenu.seg.start, formatMenu.seg.end, solveLine) }, { kind: 'separator' as const }, ...items]
               : items;
@@ -1283,7 +1334,9 @@ export function SheetView(props: Props) {
           if ((block?.kind === 'equation' || block?.kind === 'check' || block?.kind === 'paragraph' || block?.kind === 'heading') && !(e.target as HTMLElement).closest('textarea')) {
             e.preventDefault();
             props.onSelect(seg.statement);
-            setFormatMenu({ seg, at: { x: e.clientX, y: e.clientY }, text: block.kind === 'paragraph' || block.kind === 'heading' });
+            // On an item of a matrix written in the line: its rows and columns too.
+            const matrix = block.kind === 'equation' ? matrixCellAt(e.target as Element) : undefined;
+            setFormatMenu({ seg, at: { x: e.clientX, y: e.clientY }, text: block.kind === 'paragraph' || block.kind === 'heading', ...(matrix ? { matrix } : {}) });
             return;
           }
           if ((block?.kind !== 'picture' && block?.kind !== 'chart') || !(e.target as HTMLElement).closest('figure, .chart-part-frame')) return;

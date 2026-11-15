@@ -15,7 +15,12 @@ import { quantity, type MatrixValue, type Quantity, type Value, type VectorValue
 import { exact, solveLinear, type Exact } from '../values/exact.js';
 import { complexDet, complexLu, complexSolve, eigenvalues, eigenvector, fractionOf, molarMass, singularValues, size, type C } from './general.js';
 import type { Args, FunctionDef } from './registry.js';
-import { poweredHint } from '../eval/evaluator.js';
+import { namedShape, poweredHint } from '../eval/evaluator.js';
+
+/** The two matrices of a call as its message names them: augment(A (2×3), B (3×1)). */
+function twoShapes(a: Args, x: MatrixValue, y: MatrixValue): { function: string; left: string; right: string } {
+  return { function: a.name, left: namedShape(a.expr(0), x.rows, x.cols), right: namedShape(a.expr(1), y.rows, y.cols) };
+}
 
 /** The largest system lsolve also solves in exact fractions. */
 const EXACT_SOLVE_SIZE = 12;
@@ -357,7 +362,7 @@ function eigen(args: Args): { values: number[]; vectors: number[][]; dim: Dimens
   if (!symmetric(a)) fail('E-MATRIX-SYMMETRIC', args.expr(0).span, { function: name });
   if (args.count === 1) return { ...jacobi(a), dim: dk };
   const mm = asMatrix(args.value(1), args.expr(1).span);
-  if (square(mm, args.expr(1).span, name) !== n) fail('E-MATRIX-SHAPE', args.call.span, { operator: name, left: `${n}×${n}`, right: `${mm.rows}×${mm.cols}` });
+  if (square(mm, args.expr(1).span, name) !== n) fail('E-MATRIX-SIZE', args.call.span, { function: name, left: namedShape(args.expr(0), n, n), right: namedShape(args.expr(1), mm.rows, mm.cols) });
   const dm = uniform(mm, args.expr(1).span, name);
   const b = numbers(mm);
   if (!symmetric(b)) fail('E-MATRIX-SYMMETRIC', args.expr(1).span, { function: name });
@@ -513,7 +518,7 @@ export const LINEAR: readonly FunctionDef[] = [
       const m = asMatrix(a.value(0), a.expr(0).span);
       const n = square(m, a.expr(0).span, a.name);
       const b = asMatrix(a.value(1), a.expr(1).span);
-      if (b.rows !== n) fail('E-MATRIX-SHAPE', a.call.span, { operator: a.name, left: shapeText(m), right: shapeText(b) });
+      if (b.rows !== n) fail('E-MATRIX-ROWS', a.call.span, twoShapes(a, m, b));
       const { rows, cols } = structure(m, a.expr(0).span, a.name);
       if (m.items.some((q) => q.im) || b.items.some((q) => q.im)) return complexLsolve(a, m, b, rows);
       const scales = equilibrated(numbers(m));
@@ -604,7 +609,7 @@ export const LINEAR: readonly FunctionDef[] = [
     arity: [2, 2],
     call: (a) => {
       const [x, y] = [asMatrix(a.value(0), a.expr(0).span), asMatrix(a.value(1), a.expr(1).span)];
-      if (x.rows !== y.rows) fail('E-MATRIX-SHAPE', a.call.span, { operator: a.name, left: shapeText(x), right: shapeText(y) });
+      if (x.rows !== y.rows) fail('E-MATRIX-ROWS', a.call.span, twoShapes(a, x, y));
       const items: Quantity[] = [];
       for (let i = 0; i < x.rows; i++) {
         for (let j = 0; j < x.cols; j++) items.push(at(x, i, j));
@@ -621,7 +626,7 @@ export const LINEAR: readonly FunctionDef[] = [
     arity: [2, 2],
     call: (a) => {
       const [x, y] = [asMatrix(a.value(0), a.expr(0).span), asMatrix(a.value(1), a.expr(1).span)];
-      if (x.cols !== y.cols) fail('E-MATRIX-SHAPE', a.call.span, { operator: a.name, left: shapeText(x), right: shapeText(y) });
+      if (x.cols !== y.cols) fail('E-MATRIX-COLS', a.call.span, twoShapes(a, x, y));
       return normalized(matrix(x.rows + y.rows, x.cols, [...x.items, ...y.items]));
     },
   },
@@ -633,7 +638,7 @@ export const LINEAR: readonly FunctionDef[] = [
     arity: [2, 2],
     call: (a) => {
       const [x, y] = [asMatrix(a.value(0), a.expr(0).span), asMatrix(a.value(1), a.expr(1).span)];
-      if (x.rows !== y.rows || x.cols !== y.cols) fail('E-MATRIX-SHAPE', a.call.span, { operator: a.name, left: shapeText(x), right: shapeText(y) });
+      if (x.rows !== y.rows || x.cols !== y.cols) fail('E-MATRIX-SIZE', a.call.span, twoShapes(a, x, y));
       return normalized(matrix(x.rows, x.cols, x.items.map((q, k) => quantity(q.si * y.items[k]!.si, multiplyDims(q.dim, y.items[k]!.dim)))));
     },
   },

@@ -18,7 +18,7 @@
 22 definition obdelnik: error  E-MATRIX-SQUARE
 24 definition s_jednotkami: [2]
 25 definition krize: [2]
-27 definition badar: error  E-MATRIX-SHAPE
+27 definition badar: error  E-MATRIX-ROWS
 29 check: true
 30 check: true
 31 check: true

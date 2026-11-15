@@ -204,7 +204,7 @@ export const CS_FUNCTION_DETAILS: Readonly<Record<string, string>> = {
   cov: 'cov(x, y) je Σ(x − x̄)(y − ȳ) / (n − 1). Z matice dá matici kovariancí jejích sloupců.',
   corr: 'Pearsonův koeficient r mezi −1 a 1. Z matice dá matici korelací sloupců. Spearmanův je corr(ranks(x), ranks(y)).',
   quantile: 'Hodnota, pod kterou leží podíl p dat: quantile(v, 0.25) je dolní kvartil. Mezi seřazenými položkami se interpoluje jako v R a NumPy, učebnice se někdy trochu liší. p může být i řada.',
-  fit_s: 'Odhad rozptýlení bodů kolem křivky √(Σr² / (n − k)) v jednotce y. U proložení "exp" a "power" je to odchylka ln y.',
+  fit_s: 'Odhad rozptýlení bodů kolem křivky √(Σr² / (n − k)) v jednotce y. I u proložení "exp" a "power" je v jednotce y (jako R²); chyby koeficientů fit_se tam vycházejí z proložení ln y.',
   fit_se: 'Řada směrodatných chyb koeficientů ve stejném pořadí, jak je čte F[1], F[2]. Potřebuje víc bodů než koeficientů.',
   fit_r2: 'Koeficient determinace R²: jak velkou část rozptylu y křivka vysvětlí. Stejné číslo, jaké se tiskne u proložení.',
   interp1: 'Hodnota v bodě xi podle bodů x, y. Metoda: "linear" (lomená čára, výchozí), "nearest", "spline", "pchip"; s "extrap" pokračuje za krajní body, jinak je to tam chyba. x musí být rostoucí; xi může být číslo i řada.',

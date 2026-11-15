@@ -65,7 +65,8 @@ export interface FitInfo {
   readonly points: number;
   /**
    * The residual standard deviation s and the standard errors of the coefficients, in their order; absent where
-   * no degree of freedom is left. The kinds fitted on logarithms: s of ln y, the error of a from that of ln a.
+   * no degree of freedom is left. s is in the unit of y for every kind; of the kinds fitted on logarithms the
+   * errors of the coefficients come from the fit on ln y, that of a from the error of ln a.
    */
   readonly errors?: { readonly s: Quantity; readonly coefficients: readonly Quantity[] };
   /**
@@ -373,7 +374,7 @@ function fitPoints(call: CallExpr, yExpr: Expr, xExpr: Expr, kind: FitKind, exac
       r2: total > 0 ? 1 - residual / total : 1,
       points: xv.length,
       ...(zero ? { zero } : {}),
-      ...errorsOf(statistics, coefficients, kind === 'exp' || kind === 'power' ? { logarithmic: true } : { unit: y0 }),
+      ...errorsOf(statistics, coefficients, kind === 'exp' || kind === 'power' ? { logarithmic: true, unit: y0, squares: residual } : { unit: y0 }),
       ...(steps && degree !== undefined
         ? {
             steps: {
@@ -465,16 +466,26 @@ function capturedNames(functions: readonly Expr[], param: string, ctx: EvalConte
 }
 
 /** The errors of a fit as quantities: each in the unit of its coefficient, a difference where that is a temperature. */
-function errorsOf(statistics: { covariance: number[][] | undefined; residuals: number[] }, coefficients: readonly Quantity[], y: { logarithmic: true } | { unit: Quantity }): Pick<FitInfo, 'errors'> {
+/**
+ * y: the unit of y; of the kinds fitted on logarithms also the sum of squares of the points from the curve in y,
+ * so that s is the scatter about the curve in the unit of y as of the other kinds (as R² is), while the errors of
+ * the coefficients come from the fit on ln y.
+ */
+function errorsOf(
+  statistics: { covariance: number[][] | undefined; residuals: number[] },
+  coefficients: readonly Quantity[],
+  y: { logarithmic: true; unit: Quantity; squares: number } | { unit: Quantity },
+): Pick<FitInfo, 'errors'> {
   if (!statistics.covariance) return {};
-  const { s, errors } = standardErrors(statistics.residuals, statistics.covariance);
+  const { s: fitted, errors } = standardErrors(statistics.residuals, statistics.covariance);
+  const s = 'logarithmic' in y ? Math.sqrt(y.squares / (statistics.residuals.length - statistics.covariance.length)) : fitted;
   const difference = (q: Quantity, si: number) => {
     const hint = deltaOf(q.hint);
     return quantity(si, q.dim, hint ? { hint } : {});
   };
   return {
     errors: {
-      s: 'unit' in y ? difference(y.unit, s) : quantity(s),
+      s: difference(y.unit, s),
       // a of a·e^(b·x) was fitted as ln a: σ(a) = a·σ(ln a).
       coefficients: coefficients.map((q, i) => difference(q, i === 0 && 'logarithmic' in y ? q.si * errors[i]! : errors[i]!)),
     },

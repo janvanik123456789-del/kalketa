@@ -1117,7 +1117,7 @@ function equationLines(
   format: NumberFormat,
 ): EquationLine[] {
   const withLhs = (line: Omit<EquationLine, 'lhs'>, first: boolean): EquationLine => (first && lhs ? { ...line, lhs } : line);
-  const result = resultNode(r, format, formulaOptions().booleans, formulaOptions().argumentSeparator, formulaOptions().date, mode.exact, mode.polar);
+  const result = resultNode(r, format, formulaOptions().booleans, formulaOptions().argumentSeparator, formulaOptions().date, mode.exact, mode.polar, writtenMatrix(expr));
   // A value written out (5 m, [4, -2 | -2, 4] kN/m) is shown once, not as a formula and again as its result.
   const given = isGiven(expr) || expr.kind === 'string' || expr.kind === 'boolean' || expr.kind === 'date';
 
@@ -1158,6 +1158,7 @@ function resultNode(
   date?: (days: number) => string,
   exact = false,
   polar = false,
+  written?: Extract<Expr, { kind: 'matrix' }>,
 ): MathNode | undefined {
   if (r.status !== 'ok' || !r.value) return undefined;
   // A whole number calculated exactly has no digits to round away: 8⁹ − 8 is 134 217 720.
@@ -1166,7 +1167,11 @@ function resultNode(
   const shown = exactWhole !== undefined && format.withExact ? format.withExact(exactWhole) : whole && format.withDigits ? format.withDigits(15) : format;
   if (r.display) return valueNode(r.display.value, r.display.unit, shown, r.display.im, date, exact ? r.display.exact : undefined, polar);
   if (r.displayList) return seriesNode(r.displayList, format, separator, date);
-  if (r.displayMatrix) return matrixNode(r.displayMatrix, format);
+  if (r.displayMatrix) {
+    // The items of a matrix written out are those of its literal, row by row: marked for the editor's menu.
+    const same = written && written.rows.length === r.displayMatrix.rows && written.rows.every((row) => row.length === r.displayMatrix!.cols);
+    return matrixNode(r.displayMatrix, format, same ? written.span.offset : undefined);
+  }
   if (r.value.type === 'boolean') return mtext(r.value.value ? booleans.true : booleans.false);
   return otherValueNode(r.value);
 }
@@ -1422,7 +1427,14 @@ function telling(items: readonly { value: number; unit: string; im?: number }[],
 const MATRIX_SHOWN = 12;
 
 /** A matrix in brackets; one unit for all items stands after it, else each item has its own. */
-function matrixNode(m: { rows: number; cols: number; items: readonly { value: number; unit: string; im?: number }[] }, format: NumberFormat): MathNode {
+/** The matrix literal a definition is ([1, 2 | 3, 4] or [1, 2 | 3, 4] kN/m), if it is one. */
+function writtenMatrix(expr: Expr): Extract<Expr, { kind: 'matrix' }> | undefined {
+  if (expr.kind === 'matrix') return expr;
+  if (expr.kind === 'binary' && expr.operator === '*' && expr.left.kind === 'matrix' && expr.right.kind === 'unit') return expr.left;
+  return undefined;
+}
+
+function matrixNode(m: { rows: number; cols: number; items: readonly { value: number; unit: string; im?: number }[] }, format: NumberFormat, source?: number): MathNode {
   const unit = m.items[0]?.unit ?? '';
   const shared = m.items.every((item) => item.unit === unit);
   // The unit stands after the brackets, the numbers are still of it: an amount of money keeps its whole part.
@@ -1439,7 +1451,8 @@ function matrixNode(m: { rows: number; cols: number; items: readonly { value: nu
       return valueNode(item.value, shared ? '' : item.unit, own, item.im);
     }),
   );
-  return row(mo('['), table(cells), mo(']'), ...(shared && unit ? unitAfter(unit) : []), ...(large ? [mtext(` (${m.rows}×${m.cols})`)] : []));
+  // A large matrix shows its corners only: its items are no longer those of the literal.
+  return row(mo('['), table(cells, large ? undefined : source), mo(']'), ...(shared && unit ? unitAfter(unit) : []), ...(large ? [mtext(` (${m.rows}×${m.cols})`)] : []));
 }
 
 /** "A_kruh(d)" or "σ(M; W)". */

@@ -63,7 +63,8 @@ import { captionOf, fromFile, pictureLine, picturePath, pixelWidth, widthFor, ty
 import { importBlockFile } from './blockActions.js';
 import type { SmathReport } from '@kalketa/import';
 import { ImportReportDialog } from './components/ImportReportDialog.js';
-import { AboutDialog, CustomizeDialog, Dialog, FunctionHelpDialog, InsertFunctionDialog, PropertiesDialog, SettingsDialog, ShortcutsDialog } from './components/Dialogs.js';
+import { AboutDialog, CustomizeDialog, Dialog, FunctionHelpDialog, InsertFunctionDialog, MatrixSizeDialog, PropertiesDialog, SettingsDialog, ShortcutsDialog } from './components/Dialogs.js';
+import { matrixTemplate } from './logic/matrixEdit.js';
 import { helpNamesOfLine } from './logic/functionHelp.js';
 import { FitDialog } from './components/FitDialog.js';
 import { ChartDialog } from './components/ChartDialog.js';
@@ -100,7 +101,7 @@ type Tab = DocTab<SheetDocument, FileRef>;
 /** Rows copied by Ctrl+C with what they use (pictures, tables), for Ctrl+V in any calculation of the window. */
 let rowClipboard: { readonly text: string; readonly files: ReadonlyMap<string, Uint8Array>; readonly tables: SheetDocument['tables'] } | undefined;
 
-type DialogKind = 'mcp' | 'mcpHelp' | 'settings' | 'properties' | 'revisions' | 'customize' | 'shortcuts' | 'functions' | 'insertFunction' | 'insertFormula' | 'about' | 'study' | 'fit' | 'chart';
+type DialogKind = 'mcp' | 'mcpHelp' | 'settings' | 'properties' | 'revisions' | 'customize' | 'shortcuts' | 'functions' | 'insertFunction' | 'insertFormula' | 'about' | 'study' | 'fit' | 'chart' | 'matrix';
 
 const MM_TO_PX = 96 / 25.4;
 const PAGE_GAP_PX = 24;
@@ -2348,6 +2349,7 @@ export function App() {
           return !on;
         }),
       insertTemplate,
+      insertMatrix: () => setDialog('matrix'),
       insertPicture: () => void insertPictureFile(),
       insertCanvas,
       importSmathFile,
@@ -3549,6 +3551,16 @@ export function App() {
         />
       )}
       {dialog === 'functions' && <FunctionHelpDialog catalog={ui} decimalComma={decimalComma} {...(helpFunction ? { initial: helpFunction } : {})} onClose={() => setDialog(undefined)} />}
+      {dialog === 'matrix' && (
+        <MatrixSizeDialog
+          catalog={ui}
+          onPick={(rows, cols) => {
+            setDialog(undefined);
+            insertTemplate(matrixTemplate(rows, cols));
+          }}
+          onClose={() => setDialog(undefined)}
+        />
+      )}
       {dialog === 'insertFunction' && (
         <InsertFunctionDialog
           catalog={ui}

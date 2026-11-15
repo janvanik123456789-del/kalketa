@@ -19,6 +19,17 @@ describe('derivations', () => {
     expect(codes('derive x^2 == 2·x')).toEqual(['E-DERIVE-STEP']);
   });
 
+  it('compare a number with a side of symbols that is a constant whatever their values', () => {
+    expect(codes('derive x^2 + 1 - x^2 == 1')).toEqual([]);
+    expect(codes('derive sin(α)^2 + cos(α)^2 == 1')).toEqual([]);
+    expect(codes('derive (x+1)^2 - x^2 - 2·x == 1')).toEqual([]);
+    expect(codes('derive x - x == 0')).toEqual([]);
+    expect(codes('derive x^2 + 1 - x^2 == 2')).toEqual(['E-DERIVE-STEP']);
+    expect(codes('derive sin(x)^2 + cos(x)^2 == 2')).toEqual(['E-DERIVE-STEP']);
+    // A side that changes with its symbols holds for the sheet's values only: still not checked without them.
+    expect(codes('derive q·L^2/8 == 37.5')).toEqual(['W-DERIVE-UNVERIFIED']);
+  });
+
   it('write out functions of the sheet into their formulas, so the names they read vary too (cube under water)', () => {
     const sheet = 'a := 0.1 m\nh := 0.3 m\nE := 210 GPa\nρ := 1000 kg/m³\ng := 9.81 m/s²\np_v(z) := ρ·g·(h - z)\nε_xx(z) := -p_v(z)/E\n';
     const cube = result(`${sheet}ΔV := integral(integral(integral(2·ε_xx(z) - ρ·g·(h - a)/E, x: 0 m .. a), y: 0 m .. a), z: 0 m .. a) == -ρ·g·a³/E·(3·h - 2·a)`, 8);

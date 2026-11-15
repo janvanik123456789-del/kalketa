@@ -1,12 +1,12 @@
 1 heading: none
 3 text: none
-4 definition blizke: 0
+4 definition blizke: 1e-15
 5 text: none
 6 definition ε: 2.22045e-16
 7 definition meze: 1.77636e-15
 8 check: true
 9 text: none
-10 definition blizke2: 9.99201e-14
+10 definition blizke2: 1e-13
 11 check: true
 12 text: none
 13 definition S: 1.64483

@@ -19,6 +19,13 @@ describe('solve in print', () => {
     ]);
   });
 
+  it('keeps the parentheses of a negative b after the minus: −(−7), not −−7', () => {
+    const q = buildPrintDocument(evaluateSheet('solve n ∈ ℕ: n² - 7·n + 10 == 0'), { catalog: cs, registry: defaultRegistry, digits: 4, title: 'T' }).blocks[0]!;
+    const lines = q.kind === 'equation' ? q.lines.map((l) => toText(l.rhs)) : [];
+    expect(lines).toContain('(−(−7)±√(D))/(2·1)');
+    expect(lines.join(' ')).not.toContain('−−');
+  });
+
   it('shows the interval of a single unknown', () => {
     const one = buildPrintDocument(evaluateSheet('solve x: x² + 2·x == 8 in 0 .. 10'), { catalog: cs, registry: defaultRegistry, digits: 4, title: 'T' }).blocks[0]!;
     expect(one.kind === 'equation' && one.lines.map((l) => toText(l.rhs))).toEqual(['8', '0≤x≤10', '2']);

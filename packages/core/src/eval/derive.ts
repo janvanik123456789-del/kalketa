@@ -337,6 +337,22 @@ export function checkDerivation(
         break;
       }
     }
+    // A number against symbols that have no values here (x² + 1 − x² == 2, sin²α + cos²α == 1): the symbols'
+    // side is tried at the points; the same value at all of them is a constant, compared with the number.
+    // A side that changes with the symbols (q·L²/8 == 37,5) holds for the sheet's values only: left unverified.
+    if (numbers && !problem && compared === 0) {
+      const pairs = points.map((values) => sideBySide(values[i], values[i + 1], i)).filter((p): p is [Quantity, Quantity] => !!p[0] && !!p[1]);
+      const tolerance = approx.includes(i) ? ROUNDED : TOLERANCE;
+      const constant = pairs.length >= 3 && pairs.every(([a, b]) => equal(a, pairs[0]![0], tolerance) && equal(b, pairs[0]![1], tolerance));
+      if (constant) {
+        compared = pairs.length;
+        const [a, b] = pairs[0]!;
+        if (!sameDim(a.dim, b.dim)) {
+          problem = 'units';
+          diagnostics.push(diagnostic('E-DERIVE-UNITS', span, { step: i + 1, left: toDisplay(a, ctx.registry).unit, right: toDisplay(b, ctx.registry).unit }));
+        } else if (!equal(a, b, tolerance)) problem = 'differs';
+      }
+    }
     if (problem === 'differs') {
       const relation = numbers ? undefined : followsFrom(i);
       if (relation) {

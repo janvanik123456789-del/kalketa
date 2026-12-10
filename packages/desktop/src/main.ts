@@ -484,7 +484,8 @@ function registerBridge(): void {
     const printer = await printWindow(request.html);
     try {
       if (smokePdf.path) smokePdf.pages = (await printer.webContents.executeJavaScript(`[...document.querySelectorAll('.paged-page .pf-right')].map((e) => e.textContent)`)) as string[];
-      if (smokePdf.path) await writeFile(smokePdf.path.replace(/\.pdf$/, '-print.png'), (await printer.webContents.capturePage()).toPNG());
+      // A picture of the print for whoever reads the smoke test; a compositor that cannot give one does not stop it.
+      if (smokePdf.path) await printer.webContents.capturePage().then((image) => writeFile(smokePdf.path!.replace(/\.pdf$/, '-print.png'), image.toPNG()), () => {});
       // CSS @page decides the paper size and margins; the page numbers too, unless the printout laid out its pages.
       const pdf = await printer.webContents.printToPDF({ preferCSSPageSize: true, printBackground: true });
       await writeFile(result.filePath, pdf);

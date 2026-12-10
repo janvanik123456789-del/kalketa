@@ -3023,7 +3023,7 @@ async function layersWithRealInput(picture: string) {
     file: exportText.includes('m_c := 3 kg') && exportText.includes('## Checklist before every answer') && exportText.includes('Toto je výpočet v programu Kalketa'),
     hint: exportWindow ? ((await exportWindow.webContents.executeJavaScript(`document.body.textContent`)) as string).includes('Přetáhněte soubor') : false,
   };
-  if (exportWindow) await writeFile(picture.replace(/[.]png$/, '-ai-export.png'), (await exportWindow.webContents.capturePage()).toPNG());
+  if (exportWindow) await savePicture(exportWindow.webContents, picture.replace(/[.]png$/, '-ai-export.png'));
   exportWindow?.close();
   // A rocket: Meščerskij's equation as a relation, the fuel rate derived under it, its flight in charts.
   await clickOn('.menubar-item:nth-child(1) > button');
@@ -5018,8 +5018,23 @@ async function takePicture(path: string): Promise<void> {
   smokeWindow!.showInactive();
   smokeWindow!.webContents.invalidate();
   await pause(800);
-  const image = await smokeWindow!.webContents.capturePage();
+  await savePicture(smokeWindow!.webContents, path);
   smokeWindow!.hide();
-  await writeFile(path, image.toPNG());
+}
+
+/**
+ * A picture of the page for whoever reads the run. The compositor of a machine without a screen sometimes fails to give
+ * one (UnknownVizError on CI): tried again, and then left out with a note, as no check reads the picture.
+ */
+async function savePicture(contents: Electron.WebContents, path: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await writeFile(path, (await contents.capturePage()).toPNG());
+      return;
+    } catch (err) {
+      if (attempt >= 3) return console.log(JSON.stringify({ pictureLeftOut: path, reason: (err as Error).message }));
+      await pause(500);
+    }
+  }
 }
 

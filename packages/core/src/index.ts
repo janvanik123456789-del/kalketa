@@ -7,7 +7,7 @@
  *  - no knowledge of any particular field of engineering.
  */
 
-export const CORE_VERSION = '0.6.5';
+export const CORE_VERSION = '0.7.0';
 
 export * from './diagnostics.js';
 export type * from './lang/ast.js';

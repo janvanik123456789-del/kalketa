@@ -5,6 +5,7 @@
  * ² and ^2, sigma and σ, degC and °C), so the parser never sees the difference.
  */
 
+import { isTextRef } from './textRefs.js';
 import { diagnostic, type Diagnostic, type Span } from '../diagnostics.js';
 import { normalizeIdentifier } from './names.js';
 import { daysFromCivil, isValidDay } from '../values/date.js';
@@ -118,7 +119,9 @@ export function tokenize(source: string, options: LexOptions = {}): LexResult {
         const end = lineEnd(source, pos);
         const line = source.slice(pos, end);
         // "## Zadání {color=blue}": the attributes of the heading are not its text.
-        const attributes = /\s*\{([^{}'"\n]*)\}\s*$/.exec(line);
+        const braces = /\s*\{([^{}'"\n]*)\}\s*$/.exec(line);
+        // "## Moment {M}": a quantity named at the end of the heading stays in it.
+        const attributes = braces && !isTextRef(braces[0].trim()) ? braces : null;
         const text = (attributes ? line.slice(0, attributes.index) : line).trim();
         pos = attributes ? pos + attributes.index : end;
         push('heading', start, text, level);

@@ -31,6 +31,7 @@ import { buildTable, rowLabel, type ColumnSchema, type Table, type TableBuildRes
 import { COMPARE_FUNCTION } from '../eval/tables.js';
 import { isDimensionless, sameDim } from '../units/dimension.js';
 import { isDifferenceName } from '../lang/parser.js';
+import { textRefs } from '../lang/textRefs.js';
 import { baseUnitSymbol, toDisplay, type DisplayValue } from '../units/display.js';
 import { defaultRegistry, type UnitRegistry } from '../units/registry.js';
 import { resolveUnit, type ResolvedUnit } from '../units/unitExpr.js';
@@ -220,6 +221,8 @@ export class SheetSession {
       ((statement.kind === 'derive' && !statement.relation) || (statement.kind === 'definition' && !!statement.derivation) || relationNames.some((name) => wordIn(text, name)));
     // (#hooke) in text refers to {eq=hooke} of any line, above or below.
     const equationNames = new Set(statements.flatMap((s) => (typeof s.format?.eq === 'string' ? [s.format.eq] : [])));
+    // What a line of text may name ({A}, {=M}): every name of the calculation, and those it gives a value.
+    const textNames = namesOfSheet(statements, [...tables.keys(), ...imports.keys()]);
     const env = context.env;
     const results: StatementResult[] = [];
     const drawnLater: { at: number; statement: Extract<Statement, { kind: 'display' }>; parseDiagnostics: Diagnostic[] }[] = [];
@@ -353,7 +356,7 @@ export class SheetSession {
         return;
       }
       if (statement.kind !== 'definition' && statement.kind !== 'display' && statement.kind !== 'check' && statement.kind !== 'solve' && statement.kind !== 'derive') {
-        const textDiagnostics = statement.kind === 'text' || statement.kind === 'heading' ? textReferences(statement, source, equationNames, options.citable) : [];
+        const textDiagnostics = statement.kind === 'text' || statement.kind === 'heading' ? textReferences(statement, source, equationNames, options.citable, textNames) : [];
         results.push({ statement, status: 'none', ...none, diagnostics: [...parseDiagnostics, ...textDiagnostics] });
         return;
       }
@@ -1222,14 +1225,45 @@ function undefinedName(name: string, span: Span): Diagnostic {
   return isBuiltinFunction(name) ? diagnostic('E-FUNCTION-UNCALLED', span, { name }) : diagnostic('E-UNDEFINED', span, { name });
 }
 
+interface SheetNames {
+  readonly all: ReadonlySet<string>;
+  /** Names the calculation gives a value: definitions, unknowns of solve, tables, taken over from other layers. */
+  readonly valued: ReadonlySet<string>;
+}
+
+function namesOfSheet(statements: readonly Statement[], given: readonly string[]): SheetNames {
+  const all = new Set<string>(given);
+  const valued = new Set<string>(given);
+  const walk = (node: unknown): void => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) return node.forEach(walk);
+    const n = node as { kind?: string; name?: unknown };
+    if (typeof n.name === 'string' && n.kind !== 'unit-name') all.add(n.name);
+    for (const [key, value] of Object.entries(node)) if (key !== 'span') walk(value);
+  };
+  walk(statements);
+  for (const s of statements) {
+    if ((s.kind === 'definition' && !s.params) || s.kind === 'table') valued.add(s.name);
+    if (s.kind === 'solve') for (const u of s.unknowns) valued.add(u.name);
+    if (s.kind === 'display' && s.expr.kind === 'variable') valued.add(s.expr.name);
+  }
+  return { all, valued };
+}
+
 /**
  * What a line of text refers to and the sheet does not have: (#name) of an equation no line names, a citation [T9] or
  * [XX:T9] of a section or library the sheet has not got. Printed, either would stay as written, unnoticed.
  */
-function textReferences(statement: Extract<Statement, { kind: 'text' | 'heading' }>, source: string, equations: ReadonlySet<string>, citable: ReadonlySet<string> | undefined): Diagnostic[] {
+function textReferences(statement: Extract<Statement, { kind: 'text' | 'heading' }>, source: string, equations: ReadonlySet<string>, citable: ReadonlySet<string> | undefined, names: SheetNames): Diagnostic[] {
   const found: Diagnostic[] = [];
   const line = source.slice(statement.span.offset, statement.span.offset + statement.span.length);
   const at = (index: number, length: number): Span => ({ offset: statement.span.offset + index, length, line: statement.span.line, column: statement.span.column + index });
+  for (const ref of textRefs(line)) {
+    // The braces go as a parameter: a message cannot write them around a name of its own.
+    const params = { name: ref.written, ref: line.slice(ref.index, ref.index + ref.length) };
+    if (!names.all.has(ref.name)) found.push(diagnostic('W-TEXT-NAME', at(ref.index, ref.length), params));
+    else if (ref.value && !names.valued.has(ref.name)) found.push(diagnostic('W-TEXT-VALUE', at(ref.index, ref.length), params));
+  }
   for (const m of line.matchAll(/\(#([\p{L}_][\p{L}\p{N}_]*)\)/gu)) {
     if (!equations.has(m[1]!)) found.push(diagnostic('W-EQ-REF-UNKNOWN', at(m.index, m[0].length), { name: m[1]! }));
   }

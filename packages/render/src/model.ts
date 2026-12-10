@@ -12,6 +12,11 @@
  */
 
 import {
+  parse,
+  resolveUnit,
+  sameDim,
+  textRefs,
+  type ResolvedUnit,
   COMPARE_FUNCTION,
   DOMAIN_SPELLINGS,
   formatUnit,
@@ -91,9 +96,16 @@ export interface TableRows {
   readonly chosen?: number;
 }
 
+/** A quantity named in a line of text: the braces as written, and what is printed in their place. */
+export interface TextMark {
+  readonly written: string;
+  readonly node: MathNode;
+}
+
 export type PrintBlock =
   | {
       readonly kind: 'heading';
+      readonly refs?: readonly TextMark[];
       readonly line: number;
       readonly level: number;
       readonly text: string;
@@ -105,7 +117,7 @@ export type PrintBlock =
       /** The number of the section ("3.2") when the sheet numbers its headings. */
       readonly number?: string;
     }
-  | { readonly kind: 'paragraph'; readonly line: number; readonly text: string; readonly cites?: readonly string[]; readonly style?: TextStyle }
+  | { readonly kind: 'paragraph'; readonly line: number; readonly text: string; readonly cites?: readonly string[]; readonly style?: TextStyle; readonly refs?: readonly TextMark[] }
   | {
       readonly kind: 'picture';
       readonly line: number;
@@ -327,6 +339,60 @@ export function buildPrintDocument(result: SheetResult, options: PrintOptions): 
   // Positions read in formulas (Pos1.A) print as A (Pos. 1).
   const positionLabels = new Map([...result.values].flatMap(([name, value]) => (value.type === 'record' && value.position !== undefined ? [[name, t(catalog, 'print.position', { n: value.position })] as const] : [])));
   const dateFormat = (days: number) => formatDate(days, catalog);
+
+  /**
+   * {A} and {=M} in a line of text or a heading: the name as a formula sets it, or the value the sheet has at that
+   * place (of a name defined further down, the one it has in the end), shown as its own line shows it. A name the sheet
+   * does not have, or a unit that does not fit, stays as written (the line carries a warning).
+   */
+  function marksOf(text: string, line: number, spec: NumberFormatOptions): { refs?: TextMark[] } {
+    const refs = textRefs(text).flatMap((ref): TextMark[] => {
+      const written = text.slice(ref.index, ref.index + ref.length);
+      if (!ref.value) {
+        const known = result.values.has(ref.name) || result.statements.some((s) => s.dependencies.includes(ref.name));
+        return known ? [{ written, node: nameNode(ref.name) }] : [];
+      }
+      const value = valueAt(ref.name, line);
+      if (!value) return [];
+      const format = numberFormat(formats.get(ref.name) ?? spec);
+      if (value.type === 'quantity') {
+        const unit = ref.unit ? unitOf(ref.unit) : undefined;
+        if (ref.unit && (!unit || !sameDim(unit.dim, value.dim))) return [];
+        const shown = toDisplay(value, options.registry, unit);
+        return [{ written, node: valueNode(shown.value, shown.unit, format, shown.im, dateFormat) }];
+      }
+      if (ref.unit) return [];
+      if (value.type === 'text') return [{ written, node: mtext(value.value) }];
+      if (value.type === 'boolean') return [{ written, node: mtext(value.value ? formulaOptions().booleans.true : formulaOptions().booleans.false) }];
+      const node = otherValueNode(value);
+      return node ? [{ written, node }] : [];
+    });
+    return refs.length > 0 ? { refs } : {};
+  }
+
+  /** The value of a name as the sheet has it above the line; defined only below, the one it has in the end. */
+  function valueAt(name: string, line: number): Value | undefined {
+    for (let i = result.statements.length - 1; i >= 0; i--) {
+      const { statement: s, value, solutions } = result.statements[i]!;
+      if (s.span.line >= line) continue;
+      if (s.kind === 'definition' && s.name === name && !s.params) return value;
+      const solved = solutions?.find((x) => x.name === name);
+      if (solved) return solved.value;
+    }
+    return result.values.get(name);
+  }
+
+  /** "mm", "kN·m" as written after "|" in a text; undefined for what is no unit. */
+  function unitOf(written: string): ResolvedUnit | undefined {
+    const parsed = parse(`x := 1 | ${written}`, { isUnit: (name) => options.registry.isUnit(name) });
+    const target = parsed.sheet.statements[0]?.kind === 'definition' ? parsed.sheet.statements[0].target : undefined;
+    if (!target || parsed.diagnostics.some((d) => d.severity === 'error')) return undefined;
+    try {
+      return resolveUnit(target, options.registry);
+    } catch {
+      return undefined;
+    }
+  }
   const formulaOptions = (substitute?: FormulaOptions['substitute']): FormulaOptions => ({
     date: dateFormat,
     ...(blockNames.size > 0 ? { textNames: blockNames } : {}),
@@ -379,12 +445,13 @@ export function buildPrintDocument(result: SheetResult, options: PrintOptions): 
           line: s.span.line,
           level: s.level,
           text: s.text,
+          ...marksOf(s.text, s.span.line, spec),
           ...(textStyle(s.format) ? { style: textStyle(s.format)! } : {}),
           ...(r.position !== undefined ? { position: t(catalog, 'print.position', { n: r.position }), positionLabel: r.position } : {}),
         });
         break;
       case 'text':
-        blocks.push({ kind: 'paragraph', line: s.span.line, text: s.text, ...(s.cites ? { cites: s.cites } : {}), ...(textStyle(s.format) ? { style: textStyle(s.format)! } : {}) });
+        blocks.push({ kind: 'paragraph', line: s.span.line, text: s.text, ...marksOf(s.text, s.span.line, spec), ...(s.cites ? { cites: s.cites } : {}), ...(textStyle(s.format) ? { style: textStyle(s.format)! } : {}) });
         break;
       case 'picture': {
         const src = options.resolveFile?.(s.path);

@@ -9,6 +9,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { textColorCss, textFontCss } from '@kalketa/render';
 import { formatTextLine, marksOf, parseTextLine, recolor, type TextLine, type TextRun } from '../logic/textLine.js';
 import type { LineAttributes } from '../logic/lineFormat.js';
+import { CompletionList } from './CompletionList.js';
+import type { Completion } from '../logic/shortcuts.js';
 
 /** What the Format menu and the Properties pane read and change of the line being edited. */
 export interface TextFormat {
@@ -43,6 +45,9 @@ interface Props {
   onDone(): void;
   onRaw(): void;
   onFormat?(format: TextFormat | undefined): void;
+  /** The quantities of the sheet offered after "{" is typed: name and what it is worth. */
+  readonly names?: readonly { readonly name: string; readonly detail: string }[];
+  readonly namesTitle?: string;
 }
 
 const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -110,7 +115,7 @@ function styleOf(attributes: LineAttributes): CSSProperties {
 
 const ALIGN_KEYS: Readonly<Record<string, string | undefined>> = { l: undefined, e: 'center', r: 'right', j: 'justify' };
 
-export function TextRowEditor({ text, onChange, onEnter, onTab, onDeleteEmpty, onMove, onDone, onRaw, onFormat }: Props) {
+export function TextRowEditor({ text, onChange, onEnter, onTab, onDeleteEmpty, onMove, onDone, onRaw, onFormat, names = [], namesTitle = '' }: Props) {
   const line = parseTextLine(text)!;
   const ref = useRef<HTMLDivElement>(null);
   const latest = useRef(line);
@@ -124,6 +129,24 @@ export function TextRowEditor({ text, onChange, onEnter, onTab, onDeleteEmpty, o
   const write = (next: TextLine) => onChange(formatTextLine(next));
   const emit = () => {
     if (ref.current) write({ ...latest.current, runs: runsIn(ref.current) });
+  };
+  // "{" or "{=" and the start of a name before the caret: the quantities of the sheet that begin so.
+  const [offer, setOffer] = useState<{ readonly typed: string; readonly active: number } | undefined>();
+  const offered: Completion[] = offer ? names.filter((n) => n.name.toLowerCase().startsWith(offer.typed.toLowerCase())).slice(0, 8).map((n) => ({ kind: 'value', name: n.name, detail: n.detail })) : [];
+  const look = () => {
+    const found = ref.current ? /\{=?([\p{L}\p{M}\p{N}_]*)$/u.exec(textBeforeCaret(ref.current)) : null;
+    setOffer(found ? { typed: found[1]!, active: 0 } : undefined);
+  };
+  const take = (name: string) => {
+    const selection = document.getSelection() as unknown as (Selection & { modify(alter: string, direction: string, unit: string): void }) | null;
+    if (!ref.current || !offer || !selection) return;
+    for (let i = 0; i < offer.typed.length; i++) selection.modify('extend', 'backward', 'character');
+    // With the closing brace already there (from the button { }) the caret steps over it.
+    const closed = textAfterCaret(ref.current).startsWith('}');
+    document.execCommand('insertText', false, closed ? name : `${name}}`);
+    if (closed) selection.modify('move', 'forward', 'character');
+    setOffer(undefined);
+    emit();
   };
 
   // The words shown follow the line; while they say the same, what is typed stays as it is (and the caret with it).
@@ -237,6 +260,14 @@ export function TextRowEditor({ text, onChange, onEnter, onTab, onDeleteEmpty, o
       write({ ...latest.current, level: Number(e.key) });
       return;
     }
+    if (offer && offered.length > 0 && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') setOffer(undefined);
+      else if (e.key === 'Enter' || e.key === 'Tab') take(offered[Math.min(offer.active, offered.length - 1)]!.name);
+      else setOffer({ ...offer, active: (offer.active + (e.key === 'ArrowDown' ? 1 : offered.length - 1)) % offered.length });
+      return;
+    }
     const caret = caretAt(el);
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -272,7 +303,11 @@ export function TextRowEditor({ text, onChange, onEnter, onTab, onDeleteEmpty, o
         spellCheck
         data-text-editor=""
         style={styleOf(line.attributes)}
-        onInput={emit}
+        onInput={() => {
+          emit();
+          look();
+        }}
+        onBlur={() => setOffer(undefined)}
         onKeyDown={onKeyDown}
         onBeforeInput={(e) => {
           // A quote would end the text in the language: typographic quotes, „ to open and “ to close.
@@ -292,6 +327,7 @@ export function TextRowEditor({ text, onChange, onEnter, onTab, onDeleteEmpty, o
           document.execCommand('insertText', false, e.clipboardData.getData('text/plain').replace(/\s*[\r\n]+\s*/g, ' ').replace(/"/g, '“'));
         }}
       />
+      {offer && offered.length > 0 && <CompletionList title={namesTitle} items={offered} active={Math.min(offer.active, offered.length - 1)} onChoose={(c) => take(c.name)} onHover={(i) => setOffer({ ...offer, active: i })} />}
     </div>
   );
 }
@@ -304,6 +340,15 @@ function caretToEnd(el: HTMLElement) {
   range.collapse(false);
   selection.removeAllRanges();
   selection.addRange(range);
+}
+
+function textAfterCaret(el: HTMLElement): string {
+  const selection = document.getSelection();
+  if (!selection || selection.rangeCount === 0) return '';
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  range.setStart(selection.getRangeAt(0).endContainer, selection.getRangeAt(0).endOffset);
+  return range.toString();
 }
 
 function textBeforeCaret(el: HTMLElement): string {

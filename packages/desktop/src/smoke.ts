@@ -84,6 +84,8 @@ export async function runSmokeTest(pdfPath: string, context: SmokeContext): Prom
     const formulaLibrary = await formulaLibraryWithRealInput(pdfPath.replace(/\.pdf$/i, '') + '-formula-library.png');
     // A slow sheet in the worker: a tab of its own, after everything else.
     const worker = await workerWithRealKeys();
+    const find = await findWithRealKeys(pdfPath.replace(/\.pdf$/i, '') + '-find.png');
+    const textNames = await textNamesWithRealKeys(pdfPath.replace(/\.pdf$/i, '') + '-text-names.png');
     const printer = await printWindow('<!doctype html><meta charset="utf-8"><h1>Kalketa</h1><math><mfrac><mi>a</mi><mn>2</mn></mfrac></math>');
     const pdf = await printer.webContents.printToPDF({ preferCSSPageSize: true });
     printer.destroy();
@@ -91,8 +93,8 @@ export async function runSmokeTest(pdfPath: string, context: SmokeContext): Prom
     ok =
       state.mathFont && state.bridge && state.sideBySide && state.menus === 8 && state.toolbars > 0 && state.rows > 10 && state.summary > 0 && state.math > 0 && reshapedColumns === 3 && pdf.length > 1000 &&
       layers.deflection && layers.pickTaken.column.startsWith('→') && /mm|cm/.test(layers.pickTaken.text) && layers.newKeepsExample && layers.samplesOk && layers.derivations && layers.summaryOk && layers.definitionAtCursor && layers.sheetGridOk && layers.tableEnter && layers.solvedByFormula && layers.rootsAndExtremes && layers.userChart.ok && layers.relations.ok && layers.chartEdit && layers.quadraticSample.ok && layers.saveOnClose.ok && layers.wordPrinted && layers.wordColored && layers.paletteColored && layers.wordText.focused && layers.wordText.pane && layers.wordText.bold === 'dynamiky' && !layers.wordText.shown.includes('"') && layers.wordText.align === 'center' && layers.cellMarked === 'Síla na konci' && layers.systemFont !== '' && layers.cellFont.replace(/"/g, '').startsWith(layers.systemFont) && layers.cellDeleted && layers.paperRoots && layers.tableRowAdded && layers.tabs === 4 && layers.used === 1 && layers.errors === 0 && layers.citations === 1 && layers.notesPicture === 'FIGURE+img BLOCKQUOTE' && layers.notesPlaced === 'narrower centred' && layers.aiReadOnly && layers.multi && layers.functions && layers.solved && layers.ownUnits && layers.complex && layers.finance && layers.money && layers.rod && layers.calculus && layers.matrices && layers.charts && layers.functionBar && layers.revisions && layers.roots && layers.toolIcons && layers.aiSettings && layers.aiChat && layers.mcp && layers.pdfCleanup && layers.theoryLibrary && layers.study && layers.sheetPicture.offered && layers.sheetPicture.described && layers.licences && layers.help && layers.pictures && layers.blocksOk !== false && layers.mainHidden && layers.twoLayers === 'layer3 layer4' && /^main:\d+ layer\d+\*:\d+$/.test(layers.split) && layers.addKinds === 4 && layers.aiDeletable && layers.aiMenu > 2 && layers.tableStrip && layers.pastedTable.added.length === 1 && layers.pastedTable.text.includes('IPE 220') && layers.cellPaste.heads.join() === 'Nazev,Rho' && layers.cellPaste.units.join() === 'kg/m³' && layers.cellPaste.cells.join() === 'ocel,7850,hlinik,2700' && layers.renamedTables.includes('Hustoty') && !layers.renamedTables.includes('Tabulka2') && layers.unusedTables.includes('Hustoty') && layers.unusedTables.includes('Tabulka') && !layers.tablesAfterDelete.includes('Hustoty') && layers.tablesAfterDelete.includes('Materialy') && !layers.aiTabWhileEmpty && !layers.aiTabAfterClose && layers.q.includes('16,73');
-    ok = ok && worker.ok && insertMenu.ok && formulaLibrary.ok && rowTools.ok && controls.ok && typing.ok && imported.ok && start.shown && start.cards >= 20 && start.lead === 'R24-pruvodce-police' && start.pictures >= 12 && start.closed && start.tab === 'Vzor – Posouzení nosníku N1';
-    console.log(JSON.stringify({ ok, start, worker, insertMenu, formulaLibrary, rowTools, controls, typing, imported, ...state, reshapedColumns, layers, pdfBytes: pdf.length }));
+    ok = ok && textNames.ok && find.ok && worker.ok && insertMenu.ok && formulaLibrary.ok && rowTools.ok && controls.ok && typing.ok && imported.ok && start.shown && start.cards >= 20 && start.lead === 'R24-pruvodce-police' && start.pictures >= 12 && start.closed && start.tab === 'Vzor – Posouzení nosníku N1';
+    console.log(JSON.stringify({ ok, start, textNames, find, worker, insertMenu, formulaLibrary, rowTools, controls, typing, imported, ...state, reshapedColumns, layers, pdfBytes: pdf.length }));
   } catch (err) {
     console.log(JSON.stringify({ ok: false, error: (err as Error).message, console: smokeConsole.slice(-5) }));
   }
@@ -606,6 +608,90 @@ async function workerWithRealKeys(): Promise<{ first: string; second: string; la
   const ok = /^−1,53[45]/.test(first) && /^−1,96[01]/.test(second) && Math.max(...lags) < 400 && calculating;
   if (!ok) console.log(JSON.stringify({ worker: { first, second, lags, calculating } }));
   return { first, second, lags, calculating, ok };
+}
+
+/**
+ * Find and Replace with the real keyboard (Ctrl+F, Ctrl+H) in a new calculation: "L" is in three lines but L_b is no
+ * whole name; Enter walks the places and marks their row; Replace all renames the length and undo brings it back.
+ */
+async function findWithRealKeys(picture: string): Promise<{ count: string; whole: string; unitOnly: string; marked: string; replaced: string[]; undone: string[]; closed: boolean; ok: boolean }> {
+  const contents = smokeWindow!.webContents;
+  const text = (selector: string) => contents.executeJavaScript(`document.querySelector(${JSON.stringify(selector)})?.textContent?.replace(/\\s+/g, '') ?? ''`) as Promise<string>;
+  const rows = () => contents.executeJavaScript(`[...document.querySelectorAll('.layer-view.active .page .row')].map((r) => r.textContent.replace(/\\s+/g, '')).filter((t) => t.includes('≔'))`) as Promise<string[]>;
+  await clickOn('.doc-tab-new');
+  await pause(500);
+  await clickOn('.layer-view.active .page .row[data-line="1"]');
+  await pressKey('End');
+  for (const line of ['L := 2,5 m', 'L_b := 6 m', 'A := L·L_b']) {
+    await pressKey('Enter');
+    await typeText(line);
+  }
+  await pressKey('F', ['control']);
+  await pause(300);
+  await typeText('L');
+  await pause(200);
+  const count = await text('.find-count');
+  await clickOn('.find-bar button[aria-label^="Jen celá"]');
+  const whole = await text('.find-count');
+  await clickOn('.find-bar input[data-find="query"]');
+  await pressKey('Enter');
+  await pause(200);
+  const marked = await text('.layer-view.active .row.found-current');
+  // Only quantities (not units or text): "m" is the unit of two lines here and no quantity.
+  await clickOn('.find-bar button[aria-label^="Jen veličiny"]');
+  await clickOn('.find-bar input[data-find="query"]');
+  await pressKey('A', ['control']);
+  await typeText('m');
+  await pause(200);
+  const unitOnly = await text('.find-count');
+  await pressKey('A', ['control']);
+  await typeText('L');
+  await pause(200);
+  await takePicture(picture);
+  await pressKey('H', ['control']);
+  await pause(200);
+  await clickOn('.find-bar input[data-find="replacement"]');
+  await typeText('l_0');
+  await clickOn('.find-bar button[data-find="replace-all"]');
+  await pause(500);
+  const replaced = await rows();
+  await pressKey('Escape');
+  await pressKey('Z', ['control']);
+  await pause(500);
+  const undone = await rows();
+  const closed = !(await contents.executeJavaScript(`!!document.querySelector('.find-bar')`));
+  const ok = unitOnly === 'nenalezeno' && count === '1/4' && whole === '1/2' && marked.includes('A≔') && replaced.join().includes('l0≔2,5m') && replaced.join().includes('Lb≔6m') && undone.join().includes('L≔2,5m') && closed;
+  if (!ok) console.log(JSON.stringify({ find: { count, whole, unitOnly, marked, replaced, undone, closed } }));
+  return { count, whole, unitOnly, marked, replaced, undone, closed, ok };
+}
+
+/**
+ * A quantity named in a text with the real keyboard: after "{=" the list offers the quantities of the sheet, Tab takes
+ * L_b, and the printed paragraph shows its value; the button {=} of the toolbar puts braces with the cursor inside.
+ */
+async function textNamesWithRealKeys(picture: string): Promise<{ offered: string; text: string; button: string; ok: boolean }> {
+  const contents = smokeWindow!.webContents;
+  const squeezed = (selector: string) => contents.executeJavaScript(`document.querySelector(${JSON.stringify(selector)})?.textContent?.replace(/\\s+/g, '') ?? ''`) as Promise<string>;
+  await clickOn('.toolbar-box .tool-button[title^="Text"]');
+  await pause(400);
+  await typeText('Rozpětí {=L_');
+  await pause(300);
+  const offered = await squeezed('.text-editing .completion-list');
+  await takePicture(picture);
+  await pressKey('Tab');
+  await typeText(' a plocha ');
+  await clickOn('.tool-button[title^="Hodnota veličiny v textu"]');
+  await typeText('A');
+  await pause(300);
+  const button = await squeezed('.text-editing [data-text-editor]');
+  await pressKey('Escape', []);
+  await pause(100);
+  await clickOn('.sheet-scroll');
+  await pause(600);
+  const text = (await contents.executeJavaScript(`[...document.querySelectorAll('.layer-view.active .page p.text')].map((p) => p.textContent.replace(/\\s+/g, '')).join('|')`)) as string;
+  const ok = offered.includes('L_b') && button.includes('{=A}') && text.includes('Rozpětí6m');
+  if (!ok) console.log(JSON.stringify({ textNames: { offered, text, button } }));
+  return { offered, text, button, ok };
 }
 
 /** Errors the page wrote to its console during the smoke test. */

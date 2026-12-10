@@ -62,6 +62,9 @@ const ADDED_ITEMS: readonly { readonly since: number; readonly toolbar: string; 
   { since: 10, toolbar: 'greek', after: 'sym:ν', ids: ['sym:ξ', 'sym:ο'] },
   { since: 10, toolbar: 'greek', after: 'sym:τ', ids: ['sym:υ'] },
   { since: 10, toolbar: 'greek', after: 'sym:φ', ids: ['sym:χ'] },
+  // A quantity named in a text, {A}, and its value, {=M}.
+  // (Not among the operators: that column is as tall as the window already.)
+  { since: 13, toolbar: 'insert', after: 'insert.text', ids: ['sym:{}', 'sym:{=}'] },
 ];
 /**
  * Buttons replaced on built-in toolbars: a stored layout gets the new one in the place of the first old one
@@ -73,7 +76,7 @@ const REPLACED_ITEMS: readonly { readonly since: number; readonly toolbar: strin
   // The fx button inserts a function; help on functions is in the Help menu (F1).
   { since: 12, toolbar: 'functions', old: ['help.functions'], by: 'insert.function' },
 ];
-export const ITEMS_VERSION = 12;
+export const ITEMS_VERSION = 13;
 
 export const SEPARATOR = '|';
 
@@ -96,8 +99,10 @@ export const NUMBER_SET_SYMBOLS: readonly (readonly [string, string])[] = [
   ['ℤ', 'sets.integer'],
 ];
 export const OPERATOR_SYMBOLS =[':=', '·', '÷', '≤', '≥', '≠', '≐', '±', '∥', '∈', 'ℝ', 'ℂ', '√', '∛', '²', '³', '^', '⁻¹', '°', 'Δ°C', '_', '⃗', '′', '″', '|'];
+/** A quantity named in a text, {A}, and its value, {=M}: on the Insert toolbar, beside the button of a text line. */
+export const TEXT_SYMBOLS = ['{}', '{=}'];
 /** Symbols shown otherwise than inserted: ^ is a general power. */
-export const SYMBOL_GLYPHS: Readonly<Record<string, string>> = { '^': 'xⁿ', ':=': '≔', '⃗': 'a⃗' };
+export const SYMBOL_GLYPHS: Readonly<Record<string, string>> = { '^': 'xⁿ', ':=': '≔', '⃗': 'a⃗', '{}': '{ }', '{=}': '{=}' };
 
 /**
  * Functions written for the user, as on the palettes of Mathcad: the template
@@ -148,7 +153,7 @@ export function defaultLayout(): ToolbarLayout {
         builtin: true,
         visible: true,
         place: dock('top', 0, 1),
-        items: ['insert.text', 'insert.definition', 'insert.check', 'insert.pick', 'insert.pageBreak'],
+        items: ['insert.text', ...TEXT_SYMBOLS.map((s) => `sym:${s}`), 'insert.definition', 'insert.check', 'insert.pick', 'insert.pageBreak'],
       },
       {
         id: 'view',

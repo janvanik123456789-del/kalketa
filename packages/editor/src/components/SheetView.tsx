@@ -44,6 +44,8 @@ export interface EditRange {
 }
 
 interface Props {
+  /** Lines with a place found by Find, and the line of the current one: their rows are marked, that one scrolled to. */
+  readonly found?: { readonly lines: ReadonlySet<number>; readonly line: number };
   /** The menu of "/" at the start of a line being edited. */
   readonly insertMenu?: InsertMenuSetup;
   /** Favourite formulas of the library put in after a line (the right button on it); none without favourites. */
@@ -331,6 +333,27 @@ export function SheetView(props: Props) {
     // Only when another row opens, not while the open one changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing?.start]);
+  /** The quantities a line of text may name: those with a value, as the sheet shows it. */
+  const textNames = () =>
+    [
+      ...new Map(
+        result.statements.flatMap((r): [string, string][] => {
+          const s = r.statement;
+          const shown = (d?: { value: number; unit: string }) => (d ? `${formatNumber(d.value, props.printCatalog, { digits: 4 })}${d.unit ? ` ${d.unit}` : ''}` : '');
+          if (s.kind === 'definition' && !s.params && r.value) return [[s.name, shown(r.display)]];
+          if (s.kind === 'solve') return (r.solutions ?? []).map((x) => [x.name, shown(x.display)]);
+          return [];
+        }),
+      ),
+    ].map(([name, detail]) => ({ name, detail }));
+  /** Whether the row holds a place found, or the current one. */
+  const foundClass = (seg: Segment): string => {
+    const found = props.found;
+    if (!found) return '';
+    if (found.line >= seg.start && found.line <= seg.end) return ' found found-current';
+    for (let line = seg.start; line <= seg.end; line++) if (found.lines.has(line)) return ' found';
+    return '';
+  };
   // Rows marked for deleting, by their first line: Ctrl+click one, Shift+click a range; Delete removes them.
   const [marked, setMarked] = useState<ReadonlySet<number>>(() => new Set());
   const markAnchor = useRef<number | undefined>(undefined);
@@ -1248,7 +1271,7 @@ export function SheetView(props: Props) {
       <div
         key={`${seg.start}:${isEditing ? 'e' : block?.kind === 'chart' ? `chart:${plotOption(seg.text, 'place') ?? ''}` : seg.text}`}
         data-item={measured ? '' : undefined}
-        className={`row${isEditing ? ' editing' : ''}${selected ? ' selected' : ''}${marked.has(seg.start) ? ' marked' : ''}${statement?.status === 'error' ? ' has-error' : ''}${placed ? ` wrap-${placed.wrap}` : ''}${clear ? ' clear-row' : ''}${aiMark ? ' ai-row' : ''}`}
+        className={`row${isEditing ? ' editing' : ''}${selected ? ' selected' : ''}${marked.has(seg.start) ? ' marked' : ''}${foundClass(seg)}${statement?.status === 'error' ? ' has-error' : ''}${placed ? ` wrap-${placed.wrap}` : ''}${clear ? ' clear-row' : ''}${aiMark ? ' ai-row' : ''}`}
         style={
           placed
             ? { width: `${placed.width ?? 40}%`, ...(placed.dx ? { [placed.wrap === 'right' ? 'marginRight' : 'marginLeft']: `${placed.dx}%` } : {}), ...(placed.dy ? { clear: placed.wrap } : {}) }
@@ -1388,6 +1411,8 @@ export function SheetView(props: Props) {
               onDone={() => props.onEdit(undefined)}
               onRaw={() => setRawAt(seg.start)}
               onFormat={onTextFormat}
+              names={textNames()}
+              namesTitle={t(props.printCatalog, 'complete.textNames')}
             />
           ) : isEditing ? (
             <RowEditor

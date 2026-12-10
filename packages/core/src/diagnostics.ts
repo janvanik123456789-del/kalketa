@@ -130,6 +130,8 @@ export const DIAGNOSTIC_SEVERITY = {
   'E-CITATION': 'error',
   'W-CITE-UNKNOWN': 'warning',
   'W-EQ-REF-UNKNOWN': 'warning',
+  'W-TEXT-NAME': 'warning',
+  'W-TEXT-VALUE': 'warning',
   'W-EXAMPLE-VALUE': 'warning',
   'W-MIXED-SCRIPT': 'warning',
   'W-PLOT-NO-AREA': 'warning',

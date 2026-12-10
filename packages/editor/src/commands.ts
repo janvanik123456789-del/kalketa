@@ -4,7 +4,7 @@
  */
 
 import { t, type Catalog, type UiKey } from '@kalketa/i18n';
-import { FUNCTION_TEMPLATES, GREEK_CASE, GREEK_LETTERS, GREEK_SYMBOLS, NUMBER_SETS, NUMBER_SET_SYMBOLS, OPERATOR_SYMBOLS, OPERATOR_TEMPLATES, SYMBOL_GLYPHS } from './logic/toolbars.js';
+import { FUNCTION_TEMPLATES, GREEK_CASE, GREEK_LETTERS, GREEK_SYMBOLS, NUMBER_SETS, NUMBER_SET_SYMBOLS, OPERATOR_SYMBOLS, OPERATOR_TEMPLATES, SYMBOL_GLYPHS, TEXT_SYMBOLS } from './logic/toolbars.js';
 
 export type CommandCategory = 'file' | 'edit' | 'view' | 'insert' | 'tools' | 'window' | 'help' | 'symbol';
 
@@ -106,6 +106,9 @@ export interface CommandContext {
     toggleGreekCapitals(): void;
     /** A function template with ‸ where the cursor goes; `line` puts it on a line of its own. */
     insertTemplate(template: string, line?: boolean): void;
+    /** The bar of Find, with the row of the replacement when `replace`. */
+    find(replace: boolean): void;
+    findNext(): void;
     /** A new matrix, its size picked first. */
     insertMatrix(): void;
     insertPicture(): void;
@@ -146,6 +149,9 @@ export function buildCommands(ctx: CommandContext): Map<string, Command> {
   add('edit.duplicateLine', 'edit', a.duplicateLine, { shortcut: 'Ctrl+D' });
   add('edit.deleteLine', 'edit', a.deleteLine, { shortcut: 'Ctrl+Shift+K' });
   add('edit.selectAll', 'edit', a.selectAll, { shortcut: 'Ctrl+A' });
+  add('edit.find', 'edit', () => a.find(false), { shortcut: 'Ctrl+F' });
+  add('edit.replace', 'edit', () => a.find(true), { shortcut: 'Ctrl+H' });
+  add('edit.findNext', 'edit', a.findNext, { shortcut: 'F3' });
 
   add('view.fit1', 'view', a.onePage, { checked: ctx.zoomChoice === 'fit1' });
   add('view.fit2', 'view', () => a.setZoom('fit2'), { checked: ctx.zoomChoice === 'fit2' });
@@ -209,7 +215,7 @@ export function buildCommands(ctx: CommandContext): Map<string, Command> {
     run: () => undefined,
   });
   list.push({ id: GREEK_CASE, category: 'symbol', label: t(c, 'cmd.greek.capitals'), glyph: 'Αα', enabled: true, checked: ctx.greekCapitals, run: a.toggleGreekCapitals });
-  for (const symbol of [...OPERATOR_SYMBOLS, ...GREEK_SYMBOLS]) {
+  for (const symbol of [...OPERATOR_SYMBOLS, ...TEXT_SYMBOLS, ...GREEK_SYMBOLS]) {
     // A small Greek letter's button inserts its capital while the toolbar is switched to capitals.
     if (ctx.greekCapitals && GREEK_LETTERS.includes(symbol)) {
       const capital = symbol.toUpperCase();
@@ -219,7 +225,7 @@ export function buildCommands(ctx: CommandContext): Map<string, Command> {
     list.push({
       id: `sym:${symbol}`,
       category: 'symbol',
-      label: symbol === '^' ? t(c, 'cmd.power') : symbol === ':=' ? t(c, 'cmd.define') : symbol === '⃗' ? t(c, 'cmd.vector') : symbol === '≐' ? t(c, 'cmd.rounded') : symbol === '∥' ? t(c, 'cmd.parallel') : symbol === '′' || symbol === '″' ? t(c, symbol === '′' ? 'cmd.prime' : 'cmd.prime2') : t(c, 'cmd.symbol', { symbol }),
+      label: symbol === '{}' ? t(c, 'cmd.textName') : symbol === '{=}' ? t(c, 'cmd.textValue') : symbol === '^' ? t(c, 'cmd.power') : symbol === ':=' ? t(c, 'cmd.define') : symbol === '⃗' ? t(c, 'cmd.vector') : symbol === '≐' ? t(c, 'cmd.rounded') : symbol === '∥' ? t(c, 'cmd.parallel') : symbol === '′' || symbol === '″' ? t(c, symbol === '′' ? 'cmd.prime' : 'cmd.prime2') : t(c, 'cmd.symbol', { symbol }),
       glyph: SYMBOL_GLYPHS[symbol] ?? symbol,
       enabled: true,
       run: () => a.insertSymbol(symbol),

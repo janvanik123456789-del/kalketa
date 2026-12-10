@@ -88,6 +88,8 @@ import { SheetView, type EditRange } from './components/SheetView.js';
 import { TablesView } from './components/TablesView.js';
 import { ToolbarFrame, toolbarName } from './components/Toolbars.js';
 import { CalcClient, type CalcDone } from './logic/calcClient.js';
+import { FindBar, type FindState } from './components/FindBar.js';
+import { findMatches, replaceMatches } from './logic/find.js';
 import { alignedEvaluation } from './logic/aligned.js';
 import CalcWorker from './calc.worker.ts?worker&inline';
 
@@ -269,6 +271,10 @@ export function App() {
   const [language, setLanguage] = useState(initialLanguage);
   const [tableEditor, setTableEditor] = useState(false);
   const [editing, setEditing] = useState<EditRange | undefined>();
+  /** The bar of Find and Replace; open while it has a state, what was looked for is kept when it closes. */
+  const [find, setFind] = useState<FindState | undefined>();
+  const lastFind = useRef<FindState>({ query: '', replacement: '', replacing: false, matchCase: false, wholeWord: false, names: false, index: 0, asked: 0 });
+  if (find) lastFind.current = find;
   const [selected, setSelected] = useState<number | undefined>();
   // The line of text being edited as in a word processor: what the Format menu and the pane change.
   const [textFormat, setTextFormat] = useState<TextFormat | undefined>();
@@ -579,6 +585,34 @@ export function App() {
   };
   /** Changes the text of the active layer. */
   const setSource = (source: string, group?: string, files?: ReadonlyMap<string, Uint8Array>) => setLayerText(layer, source, group, files);
+
+  // Find and Replace in the text of the active layer (a sheet or an auxiliary calculation).
+  const findable = layer.kind === 'sheet' || layer.kind === 'calc';
+  const matches = useMemo(() => (find && findable ? findMatches(text, find.query, find, decimalComma) : []), [find, findable, text, decimalComma]);
+  const current = find && matches.length > 0 ? matches[Math.min(find.index, matches.length - 1)] : undefined;
+  const found = useMemo(() => (current ? { lines: new Set(matches.map((m) => m.line)), line: current.line } : undefined), [matches, current]);
+  const changeFind = (change: Partial<FindState>) => setFind((f) => (f ? { ...f, ...change } : f));
+  const openFind = (replacing: boolean) => {
+    if (!findable) return;
+    // The line being edited closes: the places are shown on the page.
+    setEditing(undefined);
+    setFind((f) => ({ ...(f ?? lastFind.current), replacing: replacing || (f?.replacing ?? false), asked: (f?.asked ?? lastFind.current.asked) + 1 }));
+  };
+  const stepFind = (by: 1 | -1) => {
+    if (!find) return openFind(false);
+    if (matches.length > 0) changeFind({ index: (Math.min(find.index, matches.length - 1) + by + matches.length) % matches.length });
+  };
+  const replaceFound = (all: boolean) => {
+    if (!find || !current) return;
+    const places = all ? matches : [current];
+    // One step to undo; a locked layer says so and stays.
+    setSource(replaceMatches(text, places, find.replacement, decimalComma));
+    if (!layer.locked) setNotice(t(ui, 'find.replaced', { count: places.length }));
+  };
+  useEffect(() => {
+    if (!current) return;
+    document.querySelector('.layer-view.active .row.found-current, .sheet-scroll .row.found-current')?.scrollIntoView({ block: 'nearest' });
+  }, [current?.line, current?.start, find?.query]);
 
   const setLayers = (layers: Layer[]) => {
     change({ ...doc, layers });
@@ -2180,6 +2214,8 @@ export function App() {
 
   const insertSymbol = (symbol: string) => {
     const area = document.querySelector<HTMLTextAreaElement>('textarea.row-editor');
+    // { } and {=}: braces around the marked words, or empty ones with the cursor inside.
+    if (symbol === '{}' || symbol === '{=}') return insertBraces(symbol === '{}' ? '{' : '{=');
     // A line of text edited formatted: the symbol among its words.
     if (textFormat && symbol !== ':=') return textFormat.insert(symbol);
     if (area && symbol === ':=') {
@@ -2196,6 +2232,23 @@ export function App() {
     } else {
       insertLine(symbol);
     }
+  };
+
+  /** A quantity named in a text: only in a line being edited, there is nothing to brace elsewhere. */
+  const insertBraces = (open: string) => {
+    if (textFormat) {
+      const marked = document.getSelection()?.toString() ?? '';
+      textFormat.insert(`${open}${marked}}`);
+      if (!marked) (document.getSelection() as unknown as { modify(alter: string, direction: string, unit: string): void }).modify('move', 'backward', 'character');
+      return;
+    }
+    const area = document.querySelector<HTMLTextAreaElement>('textarea.row-editor');
+    if (!area) return setNotice(t(ui, 'cmd.textNameWhere'));
+    const [from, to] = [area.selectionStart, area.selectionEnd];
+    area.focus();
+    area.setRangeText(`${open}${area.value.slice(from, to)}}`, from, to, 'end');
+    if (from === to) area.setSelectionRange(from + open.length, from + open.length);
+    area.dispatchEvent(new Event('input', { bubbles: true }));
   };
 
   /** A function from the Functions toolbar: into the line being edited at the cursor, else as a new line. */
@@ -2425,6 +2478,8 @@ export function App() {
           return !on;
         }),
       insertTemplate,
+      find: openFind,
+      findNext: () => stepFind(1),
       insertMatrix: () => setDialog('matrix'),
       insertPicture: () => void insertPictureFile(),
       insertCanvas,
@@ -2566,7 +2621,7 @@ export function App() {
       const inRich = !!target.closest?.('[contenteditable="true"]');
       // A line of text of the sheet edited formatted is still a row: deleting or doubling it works there too.
       const inSheetText = !!target.closest?.('[data-text-editor]');
-      if (inRich && !(inSheetText && ['Ctrl+Shift+K', 'Ctrl+D'].includes(key)) && !['Ctrl+N', 'Ctrl+O', 'Ctrl+S', 'Ctrl+Shift+S', 'Ctrl+P', 'Ctrl+W', 'Ctrl+Shift+N', 'Ctrl+Tab', 'Ctrl+Shift+Tab', 'Ctrl++', 'Ctrl+=', 'Ctrl+-', 'Ctrl+0', 'F1'].includes(key)) return;
+      if (inRich && !(inSheetText && ['Ctrl+Shift+K', 'Ctrl+D', 'Ctrl+F', 'Ctrl+H', 'F3'].includes(key)) && !['Ctrl+N', 'Ctrl+O', 'Ctrl+S', 'Ctrl+Shift+S', 'Ctrl+P', 'Ctrl+W', 'Ctrl+Shift+N', 'Ctrl+Tab', 'Ctrl+Shift+Tab', 'Ctrl++', 'Ctrl+=', 'Ctrl+-', 'Ctrl+0', 'F1'].includes(key)) return;
       const inField = !inRow && target.matches?.('input, select, textarea');
       // Outside text fields Ctrl+V takes pictures from the clipboard directly (no paste event there to rely on),
       // else its text as rows (rows copied by Ctrl+C, here or in another calculation).
@@ -2662,7 +2717,7 @@ export function App() {
     },
     {
       label: t(ui, 'menu.edit'),
-      items: [cmd('edit.undo'), cmd('edit.redo'), sep, cmd('edit.cut'), cmd('edit.copy'), cmd('edit.paste'), cmd('edit.copyForAi'), sep, cmd('edit.duplicateLine'), cmd('edit.deleteLine'), sep, cmd('edit.selectAll')],
+      items: [cmd('edit.undo'), cmd('edit.redo'), sep, cmd('edit.cut'), cmd('edit.copy'), cmd('edit.paste'), cmd('edit.copyForAi'), sep, cmd('edit.duplicateLine'), cmd('edit.deleteLine'), sep, cmd('edit.find'), cmd('edit.replace'), cmd('edit.findNext'), sep, cmd('edit.selectAll')],
     },
     {
       label: t(ui, 'menu.view'),
@@ -2881,8 +2936,14 @@ export function App() {
           zoomBy(e.deltaY < 0 ? 1 : -1);
         }}
       >
+        {active && find && findable && (
+          <div className="find-anchor">
+            <FindBar catalog={ui} find={find} count={matches.length} onChange={changeFind} onStep={stepFind} onReplace={() => replaceFound(false)} onReplaceAll={() => replaceFound(true)} onClose={() => setFind(undefined)} />
+          </div>
+        )}
         <SheetView
           key={l.id}
+          {...(active && found ? { found } : {})}
           source={source}
           result={resultOf(l)}
           print={prints.get(l.id)!}

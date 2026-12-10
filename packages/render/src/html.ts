@@ -19,7 +19,7 @@ function nonceOf(): string {
   globalThis.crypto.getRandomValues(bytes);
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-import type { EquationLine, Message, PrintBlock, PrintDocument, SummaryRow, TableRows, TextStyle } from './model.js';
+import type { EquationLine, Message, PrintBlock, PrintDocument, SummaryRow, TableRows, TextMark, TextStyle } from './model.js';
 
 export interface HtmlOptions {
   readonly catalog: Catalog;
@@ -92,8 +92,13 @@ function styleAttribute(style: TextStyle | undefined): string {
  * and powers (^) look as they do in the formulas around; *italic* and **bold** words as
  * in Markdown; everything else is plain text.
  */
-export function textHtml(text: string): string {
-  return colored(emphasis(linked(text)));
+export function textHtml(text: string, marks: readonly TextMark[] = []): string {
+  // Each {name} stands aside while the words are set (a mark is no name with an index, nor *italic*), then takes its place.
+  const MARK = String.fromCharCode(0);
+  let aside = text;
+  marks.forEach((m, i) => (aside = aside.replace(m.written, MARK + i + MARK)));
+  const html = colored(emphasis(linked(aside)));
+  return html.replace(new RegExp(MARK + '(\\d+)' + MARK, 'g'), (_, i: string) => toMathML(marks[Number(i)]!.node));
 }
 
 /** A web address, written out (https://…) or as in Markdown ([the source](https://…)); a full stop or comma after it is not part of it. */
@@ -344,10 +349,10 @@ export function renderBlockHtml(block: PrintBlock, catalog: Catalog, options: Bl
     case 'heading': {
       const level = Math.min(block.level + 1, 6);
       const position = block.position ? `<span class="position">${esc(block.position)}</span> ` : block.number ? `<span class="section-number">${esc(block.number)}</span> ` : '';
-      return `<h${level}${styleAttribute(block.style)}${block.position ? ' class="position-head"' : ''}>${position}${textHtml(block.text)}</h${level}>`;
+      return `<h${level}${styleAttribute(block.style)}${block.position ? ' class="position-head"' : ''}>${position}${textHtml(block.text, block.refs)}</h${level}>`;
     }
     case 'paragraph':
-      return `<p class="text"${styleAttribute(block.style)}>${textHtml(block.text)}${(block.cites ?? []).map((c) => ` <span class="source">[${esc(c)}]</span>`).join('')}</p>`;
+      return `<p class="text"${styleAttribute(block.style)}>${textHtml(block.text, block.refs)}${(block.cites ?? []).map((c) => ` <span class="source">[${esc(c)}]</span>`).join('')}</p>`;
     case 'page-break':
       return '<div class="page-break"></div>';
     case 'clear':

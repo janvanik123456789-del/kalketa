@@ -7,6 +7,8 @@
  * page with its head and its number. The editor uses the same sections.
  */
 
+import { toText } from './math.js';
+import type { TextMark } from './model.js';
 import { fitWideEquations } from './fit.js';
 import type { PrintBlock } from './model.js';
 
@@ -26,19 +28,19 @@ export function sheetSections(blocks: readonly PrintBlock[]): Map<number, Sectio
   const sections = new Map<number, Section>();
   const positions = headings.filter((h) => h.positionLabel !== undefined);
   if (positions.length > 0) {
-    for (const h of positions) sections.set(h.line, { label: h.positionLabel!, title: `${h.position ?? ''} ${plain(h.text)}`.trim() });
+    for (const h of positions) sections.set(h.line, { label: h.positionLabel!, title: `${h.position ?? ''} ${plain(h.text, h.refs)}`.trim() });
     return sections;
   }
   const levels = [...new Set(headings.map((h) => h.level))].sort((a, b) => a - b);
   const level = levels.find((l) => headings.filter((h) => h.level === l).length >= 2);
   if (level === undefined) return sections;
-  headings.filter((h) => h.level === level).forEach((h, i) => sections.set(h.line, { label: String(i + 1), title: plain(h.text) }));
+  headings.filter((h) => h.level === level).forEach((h, i) => sections.set(h.line, { label: String(i + 1), title: plain(h.text, h.refs) }));
   return sections;
 }
 
 /** A heading as plain words: no marks of its text (*italic*, σ_Kt stays as written). */
-function plain(text: string): string {
-  return text.replace(/\*+/g, '').trim();
+function plain(text: string, marks: readonly TextMark[] = []): string {
+  return marks.reduce((words, m) => words.replace(m.written, toText(m.node)), text).replace(/\*+/g, '').trim();
 }
 
 /**

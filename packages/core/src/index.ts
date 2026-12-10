@@ -34,3 +34,4 @@ export * from './tables/table.js';
 export { TABLE_FUNCTIONS, ROW_VARIABLE, COMPARE_FUNCTION } from './eval/tables.js';
 export * from './provenance/trace.js';
 export { toDecimalComma, fromDecimalComma } from './lang/notation.js';
+export { textRefs, type TextRef } from './lang/textRefs.js';

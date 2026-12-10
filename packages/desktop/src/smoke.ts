@@ -588,7 +588,9 @@ async function workerWithRealKeys(): Promise<{ first: string; second: string; la
   await typeText('Y := y(300)');
   await pressKey('Enter');
   const first = await valueOf('Y≔y(300)=', 30);
-  // The second slow line, typed while the sheet stays in the worker.
+  // The second slow line, typed while the sheet stays in the worker. The mark is watched all the while: a fast machine
+  // may finish the calculation before the last line is typed.
+  await contents.executeJavaScript(`(() => { window.__kalketaCalculated = false; window.__kalketaCalcWatch = new MutationObserver(() => { if (document.querySelector('.statusbar .calculating')) window.__kalketaCalculated = true; }); window.__kalketaCalcWatch.observe(document.body, { childList: true, subtree: true }); })()`);
   await typeText('solve u(t): u″ == mu·(1 - u^2)·u′ - u in 0 .. 250');
   await shiftEnter();
   await typeText('    u(0) == 2, u′(0) == 0');
@@ -596,15 +598,15 @@ async function workerWithRealKeys(): Promise<{ first: string; second: string; la
   await typeText('U := u(250)');
   // While it calculates: how long the window takes to answer, five times.
   const lags: number[] = [];
-  let calculating = false;
   for (let i = 0; i < 5; i++) {
     const started = Date.now();
-    calculating = ((await contents.executeJavaScript(`!!document.querySelector('.statusbar .calculating')`)) as boolean) || calculating;
+    await contents.executeJavaScript(`!!document.querySelector('.statusbar .calculating')`);
     lags.push(Date.now() - started);
     await pause(150);
   }
   await pressKey('Enter');
   const second = await valueOf('U≔u(250)=', 30);
+  const calculating = (await contents.executeJavaScript(`(() => { window.__kalketaCalcWatch.disconnect(); return window.__kalketaCalculated; })()`)) as boolean;
   const ok = /^−1,53[45]/.test(first) && /^−1,96[01]/.test(second) && Math.max(...lags) < 400 && calculating;
   if (!ok) console.log(JSON.stringify({ worker: { first, second, lags, calculating } }));
   return { first, second, lags, calculating, ok };
